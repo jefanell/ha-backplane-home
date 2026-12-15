@@ -882,6 +882,11 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._known_store.async_delay_save(self._known_data, 60)
             raise
 
+    async def async_scan_lldp(self) -> None:
+        """Force a fresh LLDP/CDP discovery before refreshing switch state."""
+        self._static_ts = 0
+        await self.async_request_refresh()
+
     async def _update(self) -> dict[str, Any]:
         now_mono = time.monotonic()
         try:

@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+
+import voluptuous as vol
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import Platform
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, discovery_flow
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CARD_FILENAME, DOMAIN, URL_BASE, VERSION
+from .const import CARD_FILENAME, DEFAULT_PORT, DOMAIN, URL_BASE, VERSION
 from .coordinator import BackplaneCoordinator
 from .health import render_report
 
@@ -62,6 +65,67 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.services.async_register(
         DOMAIN, "health_report", _health_report, supports_response=SupportsResponse.ONLY
+    )
+
+    async def _scan_lldp(_: ServiceCall) -> None:
+        """Refresh LLDP/CDP neighbor tables on every configured switch."""
+        coordinators = [
+            entry.runtime_data
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            if entry.state is ConfigEntryState.LOADED and getattr(entry, "runtime_data", None)
+        ]
+        await asyncio.gather(
+            *(coordinator.async_scan_lldp() for coordinator in coordinators),
+            return_exceptions=True,
+        )
+
+    async def _add_neighbor(call: ServiceCall) -> None:
+        """Open the normal setup flow for a neighbor shown by the topology map."""
+        host = call.data["host"].strip()
+        configured = {
+            entry.data.get("host")
+            for entry in hass.config_entries.async_entries(DOMAIN)
+        }
+        if host in configured:
+            return
+
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if entry.state is not ConfigEntryState.LOADED:
+                continue
+            coordinator = getattr(entry, "runtime_data", None)
+            if coordinator is None or coordinator.static is None:
+                continue
+            neighbor = next(
+                (item for item in coordinator.static.neighbors.values() if item.get("ip") == host),
+                None,
+            )
+            if neighbor is None:
+                continue
+            if any(
+                flow.get("context", {}).get("unique_id") == f"{host}:{DEFAULT_PORT}"
+                for flow in hass.config_entries.flow.async_progress_by_handler(
+                    DOMAIN, match_context={"source": SOURCE_INTEGRATION_DISCOVERY}
+                )
+            ):
+                return
+            discovery_flow.async_create_flow(
+                hass,
+                DOMAIN,
+                context={"source": SOURCE_INTEGRATION_DISCOVERY},
+                data={
+                    "host": host,
+                    "name": neighbor.get("name") or host,
+                    "source_entry": entry.entry_id,
+                },
+            )
+            return
+
+    hass.services.async_register(DOMAIN, "scan_lldp", _scan_lldp, schema=vol.Schema({}))
+    hass.services.async_register(
+        DOMAIN,
+        "add_neighbor",
+        _add_neighbor,
+        schema=vol.Schema({vol.Required("host"): cv.string}),
     )
     return True
 

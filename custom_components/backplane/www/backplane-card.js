@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.2";
+const BP_VERSION = "0.10.3";
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -11,12 +11,12 @@ const SPEED_COLORS = [
   [10000, "#00e5ff", "10G"],
   [5000, "#1de9b6", "5G"],
   [2500, "#76ff03", "2.5G"],
-  [1000, "#ffd700", "1G"],
+  [1000, "#00bceb", "1G"],
   [100, "#ff9f1a", "100M"],
   [1, "#ff5252", "10M"],
 ];
 const LAG_COLORS = ["#b388ff", "#69f0ae", "#ff80ab", "#40c4ff"];
-const IN_COLOR = "#ffd700";
+const IN_COLOR = "#00bceb";
 const GRADE_COLORS = { healthy: "#69f0ae", warning: "#ffb300", critical: "#ff5252" };
 const LEVEL_COLORS = { critical: "#ff5252", warning: "#ffb300", info: "#40c4ff" };
 const VLAN_COLORS = ["#40c4ff", "#69f0ae", "#ffd740", "#ff80ab", "#b388ff", "#ff9e80", "#84ffff", "#ccff90", "#ea80fc", "#ffab40", "#80d8ff", "#f4ff81"];
@@ -77,7 +77,7 @@ const fmtSince = (ts) => {
   if (!ts) return "-";
   return fmtUptime(Math.max(0, Date.now() / 1000 - ts));
 };
-const OUT_COLOR = "#00e5ff";
+const OUT_COLOR = "#8b6cff";
 
 const esc = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -146,13 +146,13 @@ const blinkDuration = (bps) => {
 // the visual editor) or for all cards through theme variables --backplane-*.
 const PRESETS = {
   gold: {
-    accent: "#ffd700",
-    background: "rgba(255,255,255,0.05)",
+    accent: "#00bceb",
+    background: "linear-gradient(145deg, #041c2c 0%, #0b263c 58%, #171a3a 100%)",
     border_color: "color-mix(in srgb, var(--_bp-a) 55%, transparent)",
     border_width: "1px",
     border_radius: "16px",
     glow: "normal",
-    chassis: "#262626",
+    chassis: "#041c2c",
   },
   theme: {
     accent: "var(--primary-color, #03a9f4)",
@@ -225,6 +225,7 @@ const STYLE = `
   :host { display: block; }
   ha-card {
     display: block;
+    position: relative;
     background: var(--_bp-bg);
     border: var(--_bp-bw) solid var(--_bp-bc);
     box-shadow: var(--_bp-glow);
@@ -233,6 +234,18 @@ const STYLE = `
     color: var(--primary-text-color, #eee);
     font-family: var(--primary-font-family, sans-serif);
     overflow: hidden;
+  }
+  ha-card::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    border-radius: inherit;
+    background: linear-gradient(100deg, #f58220 0%, #dc3e8b 30%, #7957d5 55%, #00bceb 78%, #1769d2 100%);
+    pointer-events: none;
   }
   .sw + .sw { margin-top: 18px; padding-top: 16px; border-top: 1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); }
   .hdr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; justify-content: space-between; }
@@ -266,6 +279,10 @@ const STYLE = `
   .box { flex: 1 1 220px; min-width: 0; background: color-mix(in srgb, var(--primary-text-color, #eee) 5%, transparent); border: 1px solid color-mix(in srgb, var(--_bp-a) 18%, transparent); border-radius: 12px; padding: 8px 10px 10px; }
   .box h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: color-mix(in srgb, var(--_bp-a) 85%, transparent); display: flex; justify-content: space-between; gap: 8px; }
   .box h4 span { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--primary-text-color, #eee); opacity: .85; white-space: nowrap; }
+  details.box > summary { cursor: pointer; list-style: none; }
+  details.box > summary::-webkit-details-marker { display: none; }
+  details.box > summary h4 { margin-bottom: 0; }
+  details.box[open] > summary h4 { margin-bottom: 6px; }
   .spark { width: 100%; height: 64px; display: block; }
   .bar { height: 10px; border-radius: 6px; background: color-mix(in srgb, var(--primary-text-color, #eee) 10%, transparent); overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, color-mix(in srgb, var(--_bp-a) 70%, #ff8f00), var(--_bp-a)); box-shadow: 0 0 8px color-mix(in srgb, var(--_bp-a) 60%, transparent); }
@@ -324,6 +341,8 @@ class BackplaneCard extends HTMLElement {
   constructor() {
     super();
     this._selected = {};
+    this._neighborOpen = {};
+    this._poeOpen = {};
     this._vlanView = {};
     this._vctx = null;
     this._history = {};
@@ -372,6 +391,15 @@ class BackplaneCard extends HTMLElement {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+      this.shadowRoot.addEventListener("toggle", (ev) => {
+        const details = ev.target;
+        if (details && details.dataset && details.dataset.neighbors) {
+          this._neighborOpen[details.dataset.neighbors] = details.open;
+        }
+        if (details && details.dataset && details.dataset.poe) {
+          this._poeOpen[details.dataset.poe] = details.open;
+        }
+      }, true);
     }
     this._signature = "";
     if (this._hass) this.hass = this._hass;
@@ -650,12 +678,12 @@ class BackplaneCard extends HTMLElement {
       </div>`;
     const poeBox = poe
       ? `
-      <div class="box">
-        <h4>PoE <span>${esc(poe.used)} W of ${esc(poe.budget)} W</span></h4>
+      <details class="box" data-poe="${esc(item.entity)}" ${this._poeOpen[item.entity] ? "open" : ""}>
+        <summary><h4>PoE <span>${esc(poe.used)} W of ${esc(poe.budget)} W</span></h4></summary>
         <div class="bar"><i style="width:${Math.min(100, poe.budget ? (poe.used / poe.budget) * 100 : 0).toFixed(1)}%"></i></div>
         <div class="muted">${esc(poe.ports)} powered device${poe.ports === 1 ? "" : "s"} &middot; ${poe.on ? "PSE on" : "PSE off"}</div>
         ${this._renderPoeList(item, eth)}
-      </div>`
+      </details>`
       : "";
 
     const detail =
@@ -707,7 +735,43 @@ class BackplaneCard extends HTMLElement {
         /^Te1\/1\/[1-8]$/.test(p.n),
       );
       const frontIds = new Set(front.map((p) => p.i));
-      return { front, other: ports.filter((p) => !frontIds.has(p.i)) };
+      return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+    }
+    // The MS390-48UX inventory identifies 48 access ports plus an
+    // MA-MOD-8X10G module, whose eight cages use Te1/1/1-8 interface names.
+    if (/ms390-48ux/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
+      const copper = ports.filter((p) =>
+        /^(?:Gi|GigabitEthernet|Te|TenGigabitEthernet|Tw|Twe|TwentyFiveGigE)1\/0\/(?:[1-9]|[1-3]\d|4[0-8])$/i.test(p.n),
+      );
+      const uplinks = ports.filter((p) => /^Te1\/1\/[1-8]$/i.test(p.n));
+      const front = [...copper, ...uplinks];
+      if (copper.length >= 48) {
+        const frontIds = new Set(front.map((p) => p.i));
+        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+      }
+    }
+    // The C9200CX-12P/T-2X2G has 12 downlink jacks, two 1G copper
+    // uplinks, and two fixed 10G SFP+ cages (Te1/1/3-4).
+    if (/c9200cx-12[pt]-2x2g/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
+      const access = ports.filter((p) =>
+        /^(?:Gi|GigabitEthernet)1\/0\/(?:[1-9]|1[0-2])$/i.test(p.n),
+      );
+      const uplinks = ports.filter((p) =>
+        /^(?:Gi|GigabitEthernet)1\/1\/(?:[1-5])$/i.test(p.n) || /^Te1\/1\/[1-4]$/i.test(p.n),
+      );
+      const front = [...access, ...uplinks];
+      if (access.length >= 12) {
+        const frontIds = new Set(front.map((p) => p.i));
+        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+      }
+    }
+    // The WS-C3560CPD-8PT-S has eight PoE downlinks and two copper uplinks.
+    if (/ws-c3560cpd-8pt-s/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
+      const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)(?:0\/[1-9]|0\/10|1\/0\/(?:[1-9]|10))$/i.test(p.n));
+      if (front.length >= 8) {
+        const frontIds = new Set(front.map((p) => p.i));
+        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+      }
     }
     return { front: ports, other: [] };
   }
@@ -733,6 +797,8 @@ class BackplaneCard extends HTMLElement {
       return { copper: eth.filter((p) => !isCagePort(p)), fiber: cages };
     }
     let sfp = item.sfp_ports ?? this._config.sfp_ports;
+    if (sfp == null && /ms390-48ux/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) sfp = 8;
+    if (sfp == null && /c9200cx-12[pt]-2x2g/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) sfp = 2;
     if (sfp == null) sfp = eth.length === 28 || eth.length === 52 ? 4 : 0;
     sfp = Math.max(0, Math.min(sfp, eth.length));
     const copper = eth.slice(0, eth.length - sfp);
@@ -952,6 +1018,7 @@ class BackplaneCard extends HTMLElement {
 
     let pastWan = 0;
     copper.forEach((port, k) => {
+      if (!single && /ws-c3560cpd-8pt-s/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`) && /(?:0\/9|1\/0\/9)$/i.test(port.n)) pastWan = wanGap;
       const col = single ? k : Math.floor(k / 2);
       const bottom = single ? false : k % 2 === 1;
       const x = LEFT + col * PITCH + Math.floor(col / GROUP) * GROUP_GAP + pastWan;
@@ -1073,7 +1140,7 @@ class BackplaneCard extends HTMLElement {
           .join("")
       : `<div class="muted">No active ports.</div>`;
     return `
-      <div class="box"><h4>Neighbours &amp; devices <span>LLDP + MAC</span></h4><div class="list">${nbList}</div></div>
+      <details class="box" data-neighbors="${esc(item.entity)}" ${this._neighborOpen[item.entity] ? "open" : ""}><summary><h4>Neighbours &amp; devices <span>LLDP + MAC</span></h4></summary><div class="list">${nbList}</div></details>
       <div class="box"><h4>Top talkers <span>tap a port for details</span></h4><div class="list">${topList}</div></div>`;
   }
 
@@ -1109,10 +1176,10 @@ class BackplaneCard extends HTMLElement {
     ].join("");
     return `
       <div class="box" style="flex-basis:100%">
-        <h4>Port ${esc(port.n)}${port.a ? ` &middot; ${esc(port.a)}` : ""}
+        <h4>Port ${esc(port.n)}${port.a && !port.poe ? ` &middot; ${esc(port.a)}` : ""}
           <span class="close" data-close="1" data-entity="${esc(item.entity)}">close &times;</span></h4>
         <div class="grid">${fields}</div>
-        ${port.nb && port.nb.descr ? `<div class="muted">${esc(port.nb.descr)}</div>` : ""}
+        ${!port.poe && port.nb && port.nb.descr ? `<div class="muted">${esc(port.nb.descr)}</div>` : ""}
         ${this._renderDevices(port)}
         <div style="margin-top:8px">${this._renderSpark(((this._portHistory[item.entity] || {})[port.i]) || { in: [], out: [] })}</div>
       </div>`;
@@ -1166,7 +1233,7 @@ class BackplaneCardEditor extends HTMLElement {
           topology: "Show topology links",
           appearance: "Appearance",
           style: "Style",
-          accent_color: "Accent colour (e.g. #ffd700, var(--primary-color))",
+          accent_color: "Accent colour (e.g. #00bceb, var(--primary-color))",
           background: "Card background",
           border_color: "Border colour",
           border_width: "Border width (px)",
@@ -1197,7 +1264,7 @@ class BackplaneCardEditor extends HTMLElement {
               select: {
                 mode: "dropdown",
                 options: [
-                  { value: "gold", label: "Gold (default)" },
+                  { value: "gold", label: "Cisco Cloud Control (default)" },
                   { value: "theme", label: "Follow my theme" },
                   { value: "minimal", label: "Minimal (no frame)" },
                 ],
@@ -1277,7 +1344,7 @@ if (!customElements.get("backplane-card")) {
     preview: true,
     documentationURL: "https://github.com/mb26-dev/ha-backplane",
   });
-  console.info(`%c BACKPLANE %c v${BP_VERSION} `, "background:#ffd700;color:#000;font-weight:700", "background:#222;color:#ffd700");
+  console.info(`%c BACKPLANE %c v${BP_VERSION} `, "background:#00bceb;color:#041c2c;font-weight:700", "background:#041c2c;color:#00bceb");
 }
 
 // ==================================================================== network map
@@ -1748,7 +1815,7 @@ class BackplaneMap extends HTMLElement {
           flatten: true,
           icon: "mdi:palette",
           schema: [
-            { name: "style", selector: { select: { mode: "dropdown", options: [{ value: "gold", label: "Gold (default)" }, { value: "theme", label: "Follow my theme" }, { value: "minimal", label: "Minimal (no frame)" }] } } },
+        { name: "style", selector: { select: { mode: "dropdown", options: [{ value: "gold", label: "Cisco Cloud Control (default)" }, { value: "theme", label: "Follow my theme" }, { value: "minimal", label: "Minimal (no frame)" }] } } },
             { name: "glow", selector: { select: { mode: "dropdown", options: [{ value: "none", label: "None" }, { value: "soft", label: "Soft" }, { value: "normal", label: "Normal" }, { value: "strong", label: "Strong" }] } } },
             { name: "accent_color", selector: { text: {} } },
             { name: "background", selector: { text: {} } },
@@ -1926,6 +1993,7 @@ class BackplaneMap extends HTMLElement {
       <button class="tb ${vertical ? "on" : ""}" data-act="vertical">Top down</button>
       <button class="tb ${vertical ? "" : "on"}" data-act="horizontal">Left to right</button>
       <button class="tb" data-act="fit">Fit</button>
+      <button class="tb" data-act="scan-lldp" title="Refresh LLDP and CDP neighbors on every Backplane switch">Scan LLDP</button>
       <button class="tb" data-act="reset" title="Forget dragged positions">Reset layout</button>
       <button class="tb ${this._hidden ? "on" : ""}" data-act="names">Hide names</button>
       <button class="tb right" data-act="png">Export PNG</button>
@@ -2231,7 +2299,8 @@ class BackplaneMap extends HTMLElement {
     if (n.kind === "ext") {
       return `${back}<h5>LLDP neighbour</h5><div class="big">${esc(this._label(n))}</div>
         <div class="cards">${this._kc("System", n.descr ? clip(n.descr, 40) : "-")}${this._kc("Address", this._hidden ? "hidden" : n.host || "-")}</div>
-        <p style="margin-top:10px">Seen by Backplane over LLDP, not polled itself.</p>`;
+        <p style="margin-top:10px">Seen by Backplane over LLDP, not polled itself.</p>
+        ${n.host ? `<button class="tb" data-add-neighbor="${esc(n.host)}">Probe / add to Backplane</button>` : ""}`;
     }
     const c = n.conn || {};
     const t = n.totals || {};
@@ -2511,7 +2580,13 @@ class BackplaneMap extends HTMLElement {
 
   _onClick(ev) {
     const path = ev.composedPath();
-    const act = path.find((el) => el.dataset && (el.dataset.act || el.dataset.pickEdge || el.dataset.more));
+    const act = path.find((el) => el.dataset && (el.dataset.act || el.dataset.pickEdge || el.dataset.more || el.dataset.addNeighbor));
+    if (act && act.dataset.addNeighbor) {
+      this._hass.callService("backplane", "add_neighbor", { host: act.dataset.addNeighbor }).catch((err) => {
+        console.warn("Backplane could not start neighbor setup", err);
+      });
+      return;
+    }
     if (act && act.dataset.more) {
       const event = new Event("hass-more-info", { bubbles: true, composed: true });
       event.detail = { entityId: act.dataset.more };
@@ -2544,6 +2619,10 @@ class BackplaneMap extends HTMLElement {
       } else if (a === "clear") {
         this._sel = null;
         this._render();
+      } else if (a === "scan-lldp") {
+        this._hass.callService("backplane", "scan_lldp").catch((err) => {
+          console.warn("Backplane LLDP scan failed", err);
+        });
       } else if (a === "png" || a === "svg") this._export(a);
       return;
     }

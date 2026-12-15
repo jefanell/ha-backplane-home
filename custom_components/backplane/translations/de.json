@@ -153,6 +153,14 @@
     }
   },
   "services": {
+    "scan_lldp": {
+      "name": "LLDP-Scan",
+      "description": "Aktualisiert LLDP- und CDP-Nachbartabellen aller konfigurierten Backplane-Switches."
+    },
+    "add_neighbor": {
+      "name": "Nachbar hinzufügen",
+      "description": "Startet die Einrichtung eines Nachbarn aus der Backplane-Netzwerkkarte."
+    },
     "health_report": {
       "name": "Health-Report",
       "description": "Bewertet alle Backplane-Geräte und liefert einen Health-Report (HTML für E-Mail, Text und strukturierte Befunde)."

@@ -1,1 +1,14 @@
+scan_lldp:
+  name: Scan LLDP
+  description: Force a fresh LLDP/CDP neighbor scan across all configured Backplane switches.
+add_neighbor:
+  name: Add neighbor
+  description: Start setup for an IP-addressed neighbor currently shown by the Backplane topology.
+  fields:
+    host:
+      name: Host
+      description: The neighbor address shown on the topology map.
+      required: true
+      selector:
+        text:
 health_report:

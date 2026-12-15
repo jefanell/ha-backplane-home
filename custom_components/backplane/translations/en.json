@@ -153,6 +153,14 @@
     }
   },
   "services": {
+    "scan_lldp": {
+      "name": "Scan LLDP",
+      "description": "Refresh LLDP and CDP neighbor tables on all configured Backplane switches."
+    },
+    "add_neighbor": {
+      "name": "Add neighbor",
+      "description": "Start setup for a neighbor currently shown by the Backplane topology."
+    },
     "health_report": {
       "name": "Health report",
       "description": "Evaluates all Backplane devices and returns a health report (HTML for e-mail, plain text and structured findings)."
