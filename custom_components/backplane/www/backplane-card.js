@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.4";
+const BP_VERSION = "0.10.5";
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -1188,7 +1188,7 @@ class BackplaneCard extends HTMLElement {
               ${p.nb && p.nb.ip ? `<span class="nb-actions"><button class="tb mini" data-add-neighbor="${esc(p.nb.ip)}">Probe / add</button><button class="tb mini" data-ignore-neighbor="${esc(p.nb.ip)}" data-ignore-name="${esc(p.nb.name || "")}">Ignore</button></span>` : ""}</div>`,
           )
           .join("")
-      : `<div class="muted">No neighbours or known devices found.</div>`;
+      : "";
     const topList = busiest.length
       ? busiest
           .map(
@@ -1198,10 +1198,14 @@ class BackplaneCard extends HTMLElement {
               <span class="r">&darr;${esc(fmtRate(p.in))} &uarr;${esc(fmtRate(p.out))}</span></div>`,
           )
           .join("")
-      : `<div class="muted">No active ports.</div>`;
-    return `
-      <details class="box" data-neighbors="${esc(item.entity)}" ${this._neighborOpen[item.entity] ? "open" : ""}><summary><h4>Neighbours &amp; devices <span>LLDP + MAC</span></h4></summary><div class="list">${nbList}</div></details>
-      <div class="box"><h4>Top talkers <span>tap a port for details</span></h4><div class="list">${topList}</div></div>`;
+      : "";
+    const neighborBox = withNb.length
+      ? `<details class="box" data-neighbors="${esc(item.entity)}" ${this._neighborOpen[item.entity] ? "open" : ""}><summary><h4>Neighbours &amp; devices <span>LLDP + MAC</span></h4></summary><div class="list">${nbList}</div></details>`
+      : "";
+    const talkerBox = busiest.length
+      ? `<div class="box"><h4>Top talkers <span>tap a port for details</span></h4><div class="list">${topList}</div></div>`
+      : "";
+    return `${neighborBox}${talkerBox}`;
   }
 
   _renderDetail(item, port, lagColor) {
