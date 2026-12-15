@@ -1,13 +1,13 @@
 {
   "domain": "backplane",
   "name": "Backplane",
-  "codeowners": ["@mb26-dev"],
+  "codeowners": ["@jefanell"],
   "config_flow": true,
   "dependencies": ["frontend", "http"],
-  "documentation": "https://github.com/mb26-dev/ha-backplane",
+  "documentation": "https://github.com/jefanell/ha-backplane-home",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/mb26-dev/ha-backplane/issues",
+  "issue_tracker": "https://github.com/jefanell/ha-backplane-home/issues",
   "requirements": [],
-  "version": "0.10.1"
+  "version": "0.10.2"
 }

@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.1";
+const BP_VERSION = "0.10.2";
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -569,7 +569,10 @@ class BackplaneCard extends HTMLElement {
     const conn = a.conn || {};
     const names = item.port_names || {};
     const ports = a.ports.map(normPort).map((p) => (names[p.n] ? { ...p, a: String(names[p.n]) } : p));
-    const eth = ports.filter((p) => p.k === "eth");
+    const allEth = ports.filter((p) => p.k === "eth");
+    const physical = this._physicalPorts(sys, allEth);
+    const eth = physical.front;
+    const otherMeasured = physical.other;
     const lags = ports.filter((p) => p.k === "lag");
     const lagColor = {};
     lags.forEach((lag, i) => (lagColor[lag.n] = LAG_COLORS[i % LAG_COLORS.length]));
@@ -675,6 +678,7 @@ class BackplaneCard extends HTMLElement {
         </div>
         ${offline ? this._renderOffline(conn) : ""}
         <div class="panel ${offline ? "dim" : ""}">${svg}</div>
+        ${otherMeasured.length ? this._renderOtherMeasured(item, otherMeasured) : ""}
         <div class="legend ${offline ? "dim" : ""}">${legend}</div>
         <div class="row">${this._renderHealth(a.health, a.stp, conn)}${offline ? "" : traffic}${offline ? "" : poeBox}</div>
         ${offline ? "" : `<div class="row">${detail}</div>`}
@@ -689,6 +693,31 @@ class BackplaneCard extends HTMLElement {
       <div class="big">OFFLINE</div>
       <div class="txt">No SNMP answer since ${esc(since)} (${esc(fmtDur(conn.down_now))}) &middot; last data ${esc(lastSeen)}${extra}<br>The panel below shows the last known state.</div>
     </div></div>`;
+  }
+
+  _physicalPorts(sys, ports) {
+    // C9300-48UXM with the installed C9300-NM-8X: 48 copper access jacks
+    // (1-36 multigig, 37-48 multigig/10G) and eight SFP+ module cages.
+    // IOS also exposes alternate-speed, stack, app-hosting and management
+    // interfaces; those are measured but are not front-panel ports.
+    if (/^c9300-1(?:\.|$)/i.test(sys.name || "")) {
+      const front = ports.filter((p) =>
+        /^Tw1\/0\/(?:[1-9]|[12]\d|3[0-6])$/.test(p.n) ||
+        /^Te1\/0\/(?:3[7-9]|4[0-8])$/.test(p.n) ||
+        /^Te1\/1\/[1-8]$/.test(p.n),
+      );
+      const frontIds = new Set(front.map((p) => p.i));
+      return { front, other: ports.filter((p) => !frontIds.has(p.i)) };
+    }
+    return { front: ports, other: [] };
+  }
+
+  _renderOtherMeasured(item, ports) {
+    const rows = ports.map((p) => `<div class="li" data-port="${p.i}" data-entity="${esc(item.entity)}">
+      <span class="p" title="${esc(p.n)}">${esc(shortPort(p.n))}</span>
+      <span class="n">${p.up ? "Up" : "Down"} · ${esc(speedLabel(p.spd))}</span>
+      <span class="r">↓${esc(fmtRate(p.in))} ↑${esc(fmtRate(p.out))}</span></div>`).join("");
+    return `<div class="box"><h4>Other measured interfaces <span>${ports.length} · not front-panel jacks</span></h4><div class="list">${rows}</div></div>`;
   }
 
   _layout(item, eth, row = false) {

@@ -186,6 +186,24 @@ def lldp_suggestable(caps: Any) -> bool:
     return not caps[0] & (LLDP_CAP_WLAN_AP | LLDP_CAP_TELEPHONE)
 
 
+def cdp_ipv4(value: Any) -> str | None:
+    """Format the CDP-MIB network-layer address when it is IPv4."""
+    if isinstance(value, bytes) and len(value) == 4:
+        return ".".join(str(octet) for octet in value)
+    if isinstance(value, (tuple, list)) and len(value) == 4 and all(isinstance(v, int) and 0 <= v <= 255 for v in value):
+        return ".".join(str(octet) for octet in value)
+    return None
+
+
+def cdp_is_switch(caps: Any) -> bool:
+    """CDP capability bit 0x08 identifies a switch/bridge neighbor."""
+    if isinstance(caps, int):
+        return bool(caps & 0x08)
+    if isinstance(caps, (bytes, bytearray)) and caps:
+        return bool(caps[-1] & 0x08)
+    return False
+
+
 def parse_port_lines(lines: list[str]) -> list[dict[str, Any]]:
     """Parse the output of the router-side ``bp-ports`` script.
 

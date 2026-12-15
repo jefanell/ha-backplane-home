@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "backplane"
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 
 CONF_COMMUNITY = "community"
 CONF_SCAN_INTERVAL = "scan_interval"
@@ -163,6 +163,13 @@ PORTS_EXTEND_NAME = "bp-ports"
 VIRTUAL_PORT_BASE = 1_000_000
 LLDP_CAP_WLAN_AP = 0x10
 LLDP_CAP_TELEPHONE = 0x04
+# ---- CISCO-CDP-MIB (read-only neighbor cache)
+CDP_CACHE_DEVICE_ID = (1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1, 6)
+CDP_CACHE_DEVICE_PORT = (1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1, 7)
+CDP_CACHE_DEVICE_PLATFORM = (1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1, 8)
+CDP_CACHE_DEVICE_CAPS = (1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1, 9)
+CDP_CACHE_DEVICE_ADDRESS_TYPE = (1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1, 3)
+CDP_CACHE_DEVICE_ADDRESS = (1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1, 4)
 # a discovered neighbour is only suggested after it answered SNMP; result cached
 NEIGHBOUR_PROBE_TTL = 24 * 3600
 

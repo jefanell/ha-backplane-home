@@ -24,6 +24,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     AUTO_EXCLUDE,
+    CDP_CACHE_DEVICE_ID,
+    CDP_CACHE_DEVICE_PORT,
+    CDP_CACHE_DEVICE_PLATFORM,
+    CDP_CACHE_DEVICE_CAPS,
+    CDP_CACHE_DEVICE_ADDRESS,
+    CDP_CACHE_DEVICE_ADDRESS_TYPE,
     CONF_NEW_DEVICE_EVENTS,
     CONF_PORT_EVENTS,
     CONF_SUGGEST_NEIGHBOURS,
@@ -112,6 +118,8 @@ from .config_flow import build_client
 from .health import evaluate
 from .mibs import (
     MikrotikOptic,
+    cdp_ipv4,
+    cdp_is_switch,
     lldp_chassis_name,
     module_port_layout,
     lldp_ipv4,
@@ -572,6 +580,46 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 info.neighbors[if_index]["switch"] = lldp_is_switch(caps)
                 info.neighbors[if_index]["offer"] = lldp_suggestable(caps)
 
+        # CDP cache: use only the existing authenticated SNMP session. LLDP
+        # remains authoritative on a port; CDP fills gaps on Cisco neighbors.
+        try:
+            cdp_ids = await client.walk(CDP_CACHE_DEVICE_ID)
+            cdp_ports = await client.walk(CDP_CACHE_DEVICE_PORT)
+            cdp_platforms = await client.walk(CDP_CACHE_DEVICE_PLATFORM)
+            cdp_caps = await client.walk(CDP_CACHE_DEVICE_CAPS)
+            cdp_addresses = await client.walk(CDP_CACHE_DEVICE_ADDRESS)
+            cdp_address_types = await client.walk(CDP_CACHE_DEVICE_ADDRESS_TYPE)
+        except (SnmpError, OSError) as err:
+            _LOGGER.debug("CDP neighbor table unavailable on %s: %s", self.host, err)
+        else:
+            for suffix, device_id in cdp_ids.items():
+                if len(suffix) < 2:
+                    continue
+                local = suffix[0]
+                if_index = local_to_if.get(local, local)
+                if if_index not in info.ports or if_index in info.neighbors:
+                    continue
+                name = _printable(device_id)
+                if not name:
+                    continue
+                neighbor = {
+                    "name": name,
+                    "port": _printable(cdp_ports.get(suffix)),
+                    "descr": _printable(cdp_platforms.get(suffix))[:120],
+                    "protocol": "cdp",
+                }
+                address = cdp_ipv4(cdp_addresses.get(suffix))
+                # cdpCacheAddressType: 1=IP. Do not interpret other address
+                # families as IPv4 even if their payload happens to be 4 bytes.
+                if address and cdp_address_types.get(suffix) == 1:
+                    neighbor["ip"] = address
+                caps = cdp_caps.get(suffix)
+                if caps is not None:
+                    is_switch = cdp_is_switch(caps)
+                    neighbor["switch"] = is_switch
+                    neighbor["offer"] = is_switch and bool(neighbor.get("ip"))
+                info.neighbors[if_index] = neighbor
+
         # pluggable transceivers (HP/Aruba ProVision)
         if info.is_hp:
             for suffix, value in (await client.walk(HP_XCVR_TYPE)).items():
@@ -639,6 +687,20 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             known.add(ip)
             if not enabled or not neighbour.get("offer"):
                 self._withdraw_suggestion(ip)
+                continue
+            if neighbour.get("protocol") == "cdp":
+                # CDP is an explicit neighbor advertisement. Offer it for the
+                # user's manual setup; do not probe it with inherited secrets.
+                discovery_flow.async_create_flow(
+                    self.hass,
+                    DOMAIN,
+                    context={"source": SOURCE_INTEGRATION_DISCOVERY},
+                    data={
+                        CONF_HOST: ip,
+                        CONF_NAME: neighbour.get("name") or ip,
+                        "source_entry": self.config_entry.entry_id,
+                    },
+                )
                 continue
             self.config_entry.async_create_background_task(
                 self.hass,
