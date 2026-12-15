@@ -37,10 +37,51 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     add_extra_js_url(hass, f"{URL_BASE}/{CARD_FILENAME}?v={VERSION}")
     ignored_store: Store[dict[str, list[str]]] = Store(hass, 1, f"{DOMAIN}.ignored_neighbors")
     ignored_data = await ignored_store.async_load() or {}
+    manual_store: Store[dict[str, list[dict[str, str]]]] = Store(hass, 1, f"{DOMAIN}.manual_links")
+    manual_data = await manual_store.async_load() or {}
     domain_data = hass.data.setdefault(DOMAIN, {})
     domain_data["ignored_store"] = ignored_store
     domain_data["ignored_neighbors"] = set(ignored_data.get("hosts", []))
     domain_data["ignored_neighbor_names"] = set(ignored_data.get("names", []))
+    domain_data["manual_store"] = manual_store
+    domain_data["manual_links"] = manual_data.get("links", [])
+
+    async def _get_manual_links(_: ServiceCall) -> ServiceResponse:
+        return {"links": list(domain_data.get("manual_links", []))}
+
+    async def _save_manual_links(links: list[dict[str, str]]) -> None:
+        domain_data["manual_links"] = links
+        await manual_store.async_save({"links": links})
+
+    async def _add_manual_link(call: ServiceCall) -> ServiceResponse:
+        """Persist a user-created connection between two Backplane devices."""
+        entity_a = call.data["entity_a"].strip()
+        entity_b = call.data["entity_b"].strip()
+        if entity_a == entity_b:
+            raise vol.Invalid("Choose two different devices")
+        for entity_id in (entity_a, entity_b):
+            state = hass.states.get(entity_id)
+            if not entity_id.startswith("sensor.") or not state or state.attributes.get("backplane") is not True:
+                raise vol.Invalid(f"{entity_id} is not a Backplane device")
+        link = {
+            "id": call.data["id"].strip()[:64],
+            "entity_a": entity_a,
+            "entity_b": entity_b,
+            "port_a": call.data.get("port_a", "").strip()[:128],
+            "port_b": call.data.get("port_b", "").strip()[:128],
+        }
+        if not link["id"]:
+            raise vol.Invalid("A link ID is required")
+        links = [item for item in domain_data.get("manual_links", []) if item.get("id") != link["id"]]
+        links.append(link)
+        await _save_manual_links(links)
+        return {"links": links}
+
+    async def _remove_manual_link(call: ServiceCall) -> ServiceResponse:
+        link_id = call.data["id"].strip()
+        links = [item for item in domain_data.get("manual_links", []) if item.get("id") != link_id]
+        await _save_manual_links(links)
+        return {"links": links}
 
     async def _health_report(call: ServiceCall) -> ServiceResponse:
         devices = []
@@ -165,6 +206,29 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         "ignore_neighbor",
         _ignore_neighbor,
         schema=vol.Schema({vol.Required("host"): cv.string, vol.Optional("name", default=""): cv.string}),
+    )
+    hass.services.async_register(
+        DOMAIN, "get_manual_links", _get_manual_links, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "add_manual_link",
+        _add_manual_link,
+        schema=vol.Schema({
+            vol.Required("id"): cv.string,
+            vol.Required("entity_a"): cv.string,
+            vol.Required("entity_b"): cv.string,
+            vol.Optional("port_a", default=""): cv.string,
+            vol.Optional("port_b", default=""): cv.string,
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "remove_manual_link",
+        _remove_manual_link,
+        schema=vol.Schema({vol.Required("id"): cv.string}),
+        supports_response=SupportsResponse.ONLY,
     )
     return True
 

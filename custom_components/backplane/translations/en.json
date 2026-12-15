@@ -161,6 +161,18 @@
       "name": "Add neighbor",
       "description": "Start setup for a neighbor currently shown by the Backplane topology."
     },
+    "get_manual_links": {
+      "name": "Get manual topology links",
+      "description": "Return the manually associated Backplane device links saved by the integration."
+    },
+    "add_manual_link": {
+      "name": "Add manual topology link",
+      "description": "Save a link between two Backplane devices."
+    },
+    "remove_manual_link": {
+      "name": "Remove manual topology link",
+      "description": "Remove a saved manual topology association."
+    },
     "health_report": {
       "name": "Health report",
       "description": "Evaluates all Backplane devices and returns a health report (HTML for e-mail, plain text and structured findings)."

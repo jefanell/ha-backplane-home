@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.5";
+const BP_VERSION = "0.10.6";
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -1477,7 +1477,7 @@ function mapItems(config) {
 
 // Graph of the network: devices Backplane polls, LLDP neighbours it only sees,
 // the internet uplink and one endpoint bubble per device.
-function buildMapGraph(hass, config) {
+function buildMapGraph(hass, config, manualLinks = []) {
   const items = mapItems(config);
   const siteDefs = Array.isArray(config.sites) ? config.sites : [];
   const sites = siteDefs.map((s, i) => ({
@@ -1584,6 +1584,35 @@ function buildMapGraph(hass, config) {
       }
       addLink(dev.id, target, p, "lldp", String(p.nb.port || ""));
     }
+  }
+
+  // User-created links cover devices that do not advertise LLDP/CDP.
+  for (const link of manualLinks) {
+    const from = `d:${link.entity_a}`;
+    const to = `d:${link.entity_b}`;
+    if (from === to || !nodes.has(from) || !nodes.has(to)) continue;
+    const makePort = (name) => ({ i: name ? `manual:${name}` : "manual", n: name || "", k: "eth", spd: 0, up: true });
+    const key = edgeKey(from, to);
+    const existed = edges.has(key);
+    const edge = edges.get(key);
+    // If discovery already connected this pair, annotate its edge rather than
+    // inflating the displayed link count or traffic with a duplicate.
+    if (!existed || edge.kind === "manual") {
+      addLink(from, to, makePort(link.port_a), "manual", link.port_b || "");
+      // Store reverse port metadata on the opposite side for accurate details.
+      const updated = edges.get(key);
+      const aSide = updated.sides[from];
+      const bSide = (updated.sides[to] ||= { ports: [], remote: [] });
+      if (!bSide.ports.some((p) => p.i === `manual:${link.port_b || ""}`)) {
+        bSide.ports.push(makePort(link.port_b));
+        bSide.remote.push(link.port_a || "");
+      }
+      if (aSide) aSide.remote[aSide.remote.length - 1] = link.port_b || "";
+    }
+    const updated = edges.get(key);
+    if (!existed) updated.kind = "manual";
+    updated.manual = true;
+    updated.manualLinks = [...(updated.manualLinks || []), link];
   }
 
   // endpoints from the MAC tables, one bubble per device
@@ -1812,6 +1841,8 @@ const MAP_STYLE = `
   .tb:hover { border-color: var(--_bp-a); }
   .tb.on { background: color-mix(in srgb, var(--_bp-a) 16%, transparent); color: var(--_bp-a); border-color: color-mix(in srgb, var(--_bp-a) 60%, transparent); font-weight: 600; }
   .tb.right { margin-left: auto; }
+  .mfield { display: grid; gap: 5px; margin: 10px 0; font-size: 12px; }
+  .mfield select { width: 100%; min-width: 0; padding: 7px 8px; border-radius: 7px; color: var(--primary-text-color, #eee); background: var(--card-background-color, #1c1c1c); border: 1px solid color-mix(in srgb, var(--_bp-a) 35%, transparent); font: inherit; }
   .mbody { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; }
   .mbody.narrow { grid-template-columns: minmax(0, 1fr); }
   .stage { position: relative; border-radius: 12px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
@@ -1856,6 +1887,8 @@ class BackplaneMap extends HTMLElement {
     this._pending = false;
     this._anon = null;
     this._orient = null;
+    this._manualLinks = [];
+    this._manualLinksLoadedAt = 0;
   }
 
   static getStubConfig(hass) {
@@ -1920,6 +1953,7 @@ class BackplaneMap extends HTMLElement {
       this.attachShadow({ mode: "open" });
       const root = this.shadowRoot;
       root.addEventListener("click", (ev) => this._onClick(ev));
+      root.addEventListener("change", (ev) => this._onChange(ev));
       root.addEventListener("pointerdown", (ev) => this._onDown(ev));
       root.addEventListener("pointermove", (ev) => this._onMove(ev));
       root.addEventListener("pointerup", (ev) => this._onUp(ev));
@@ -1962,14 +1996,39 @@ class BackplaneMap extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._config) return;
+    this._refreshManualLinks();
     const items = mapItems(this._config);
     const sig = items.map((it) => (hass.states[it.entity] ? hass.states[it.entity].last_updated : "x")).join("|");
     if (sig === this._sig) return;
     this._sig = sig;
-    this._graph = buildMapGraph(hass, this._config);
+    this._graph = buildMapGraph(hass, this._config, this._manualLinks);
     this._remember();
     if (this._busy) this._pending = true;
     else this._render();
+  }
+
+  async _refreshManualLinks(force = false) {
+    if (!this._hass || (!force && Date.now() - this._manualLinksLoadedAt < 30000)) return;
+    this._manualLinksLoadedAt = Date.now();
+    try {
+      const result = await this._hass.callWS({
+        type: "call_service",
+        domain: "backplane",
+        service: "get_manual_links",
+        service_data: {},
+        return_response: true,
+      });
+      const response = result && (result.response || result);
+      if (!Array.isArray(response && response.links)) return;
+      this._manualLinks = response.links;
+      if (this._hass && this._config) {
+        this._graph = buildMapGraph(this._hass, this._config, this._manualLinks);
+        this._remember();
+        this._render();
+      }
+    } catch (err) {
+      console.warn("Backplane could not load manual topology links", err);
+    }
   }
 
   get _orientation() {
@@ -2045,12 +2104,12 @@ class BackplaneMap extends HTMLElement {
     const siteCount = lay.frames.filter((f) => f.site.name).length;
     const title = this._config.title != null ? String(this._config.title) : "Network map";
     const height = Math.max(300, Math.min(1400, num(this._config.height) || (this._narrow ? 460 : 560)));
-    const showSide = this._config.details !== false;
+    const showSide = this._config.details !== false || (this._sel && this._sel.type === "manual-form");
     const vertical = this._orientation !== "horizontal";
 
     const header = `<div class="mhdr">
       <div><div class="mttl">${esc(title)}</div>
-        <div class="msub">${siteCount > 1 ? `${siteCount} sites &middot; ` : ""}${devices.length} network ${devices.length === 1 ? "device" : "devices"} &middot; ${endpoints} endpoints &middot; auto-discovered via LLDP + MAC tables</div></div>
+        <div class="msub">${siteCount > 1 ? `${siteCount} sites &middot; ` : ""}${devices.length} network ${devices.length === 1 ? "device" : "devices"} &middot; ${endpoints} endpoints &middot; LLDP + MAC discovery, with manual links</div></div>
       <div class="chips">
         <span class="chip ${online < devices.length ? "bad" : ""}">Online <b>${online}/${devices.length}</b></span>
         ${hottest != null ? `<span class="chip">Hottest link <b style="color:${utilColor(hottest)}">${esc(Math.round(hottest))} %</b></span>` : ""}
@@ -2060,6 +2119,7 @@ class BackplaneMap extends HTMLElement {
       <button class="tb ${vertical ? "" : "on"}" data-act="horizontal">Left to right</button>
       <button class="tb" data-act="fit">Fit</button>
       <button class="tb" data-act="scan-lldp" title="Refresh LLDP and CDP neighbors on every Backplane switch">Scan LLDP</button>
+      <button class="tb" data-act="link-devices" title="Create a manual link between two devices">Link devices</button>
       <button class="tb" data-act="reset" title="Forget dragged positions">Reset layout</button>
       <button class="tb ${this._hidden ? "on" : ""}" data-act="names">Hide names</button>
       <button class="tb right" data-act="png">Export PNG</button>
@@ -2330,6 +2390,7 @@ class BackplaneMap extends HTMLElement {
   _sidePanel() {
     const sel = this._sel;
     const g = this._graph;
+    if (sel && sel.type === "manual-form") return this._manualLinkForm();
     if (sel && sel.type === "node" && g.nodes.has(sel.id)) return this._nodePanel(g.nodes.get(sel.id));
     if (sel && sel.type === "edge" && g.edges.has(sel.id)) return this._edgePanel(g.edges.get(sel.id));
     const down = [...g.nodes.values()].filter((n) => n.kind === "device" && !n.up);
@@ -2342,7 +2403,37 @@ class BackplaneMap extends HTMLElement {
           ? hot.map((e) => `<div class="clrow" data-pick-edge="${e.key}" style="cursor:pointer"><b style="color:${utilColor(e.util)}">${esc(Math.round(e.util))} %</b><span>${nameOf(e.a)} &harr; ${nameOf(e.b)}</span><span>${esc(fmtRate(Math.max(e.in, e.out)))}</span></div>`).join("")
           : `<p>No load data yet.</p>`
       }</div>
-      <div class="sec"><h5>How it was found</h5><p>LLDP between switches and hosts, MAC tables for endpoints, router ports from bp-ports. Nothing placed by hand: drag a node to pin it, tap a node or link for details.</p></div>`;
+      <div class="sec"><h5>How it was found</h5><p>LLDP between switches and hosts, MAC tables for endpoints, router ports from bp-ports. Use Link devices for connections that LLDP/CDP cannot report; drag nodes to pin them, or tap a node or link for details.</p></div>`;
+  }
+
+  _manualLinkForm() {
+    const devices = [...this._graph.nodes.values()].filter((n) => n.kind === "device");
+    if (devices.length < 2) return `<div class="close" data-act="clear" style="float:right">close &times;</div><h5>Link devices</h5><p>At least two Backplane devices are needed.</p>`;
+    const options = (selected) => devices.map((n) => `<option value="${esc(n.entity)}" ${n.entity === selected ? "selected" : ""}>${esc(n.name)}</option>`).join("");
+    const portOptions = (entity) => this._manualPortOptions(entity);
+    const a = devices[0];
+    const b = devices[1];
+    return `<div class="close" data-act="clear" style="float:right">close &times;</div><h5>Manual device link</h5>
+      <p>Connect devices even when one does not report LLDP/CDP. Pick ports when known; the link is saved in Home Assistant.</p>
+      <label class="mfield">Device A<select data-manual="entity-a">${options(a.entity)}</select></label>
+      <label class="mfield">Port on A<select data-manual="port-a">${portOptions(a.entity)}</select></label>
+      <label class="mfield">Device B<select data-manual="entity-b">${options(b.entity)}</select></label>
+      <label class="mfield">Port on B<select data-manual="port-b">${portOptions(b.entity)}</select></label>
+      <div class="nb-actions"><button class="tb" data-act="save-manual-link">Save link</button></div>`;
+  }
+
+  _manualPortOptions(entity) {
+    const node = [...this._graph.nodes.values()].find((n) => n.kind === "device" && n.entity === entity);
+    const ports = node ? node.ports.filter((p) => p.k === "eth" || p.k === "lag") : [];
+    return `<option value="">Port optional</option>${ports.map((p) => `<option value="${esc(p.n)}">${esc(p.n)}${p.up ? " · up" : ""}</option>`).join("")}`;
+  }
+
+  _onChange(ev) {
+    const field = ev.target && ev.target.dataset && ev.target.dataset.manual;
+    if (field !== "entity-a" && field !== "entity-b") return;
+    const side = field === "entity-a" ? "a" : "b";
+    const port = this.shadowRoot.querySelector(`[data-manual="port-${side}"]`);
+    if (port) port.innerHTML = this._manualPortOptions(ev.target.value);
   }
 
   _nodePanel(n) {
@@ -2415,7 +2506,10 @@ class BackplaneMap extends HTMLElement {
       spark = `<svg class="spk" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${line(1)}" fill="none" stroke="${IN_COLOR}" stroke-width="1.6" vector-effect="non-scaling-stroke"/><path d="${line(2)}" fill="none" stroke="${OUT_COLOR}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
     }
     const ownerName = e.owner ? this._label(g.nodes.get(e.owner)) : "";
-    return `${back}<h5>Link${e.down ? " &middot; down" : ""}</h5><div class="big">${title}</div>
+    const manual = e.manualLinks && e.manualLinks.length
+      ? `<div class="sec"><h5>Manual associations</h5>${e.manualLinks.map((link) => `<div class="clrow"><span>${esc(link.port_a || "-")} ↔ ${esc(link.port_b || "-")}</span><button class="tb" data-remove-manual-link="${esc(link.id)}">Remove</button></div>`).join("")}</div>`
+      : "";
+    return `${back}<h5>Link${e.down ? " &middot; down" : ""}</h5><div class="big">${title}</div>${e.manual ? `<p>Manually associated${e.kind === "lldp" ? " alongside the discovered link" : ""}.</p>` : ""}
       <div class="cards">
         ${this._kc(`${clip(this._label(a), 14)} side`, side(a))}
         ${this._kc(`${clip(this._label(b), 14)} side`, side(b))}
@@ -2426,7 +2520,7 @@ class BackplaneMap extends HTMLElement {
         ${this._kc("Errors", `${e.errors}`)}
         ${this._kc("State", e.down ? `down${e.downFor ? ` ${fmtDur(e.downFor)}` : ""}` : "up")}
       </div>
-      <div class="sec"><h5>Traffic &middot; this session</h5>${spark}</div>`;
+      <div class="sec"><h5>Traffic &middot; this session</h5>${spark}</div>${manual}`;
   }
 
   _kc(k, v) {
@@ -2646,7 +2740,7 @@ class BackplaneMap extends HTMLElement {
 
   _onClick(ev) {
     const path = ev.composedPath();
-    const act = path.find((el) => el.dataset && (el.dataset.act || el.dataset.pickEdge || el.dataset.more || el.dataset.addNeighbor || el.dataset.ignoreNeighbor));
+    const act = path.find((el) => el.dataset && (el.dataset.act || el.dataset.pickEdge || el.dataset.more || el.dataset.addNeighbor || el.dataset.ignoreNeighbor || el.dataset.removeManualLink));
     if (act && act.dataset.addNeighbor) {
       this._hass.callService("backplane", "add_neighbor", { host: act.dataset.addNeighbor }).catch((err) => {
         console.warn("Backplane could not start neighbor setup", err);
@@ -2666,6 +2760,19 @@ class BackplaneMap extends HTMLElement {
         this._render();
         console.warn("Backplane could not ignore neighbor", err);
       });
+      return;
+    }
+    if (act && act.dataset.removeManualLink) {
+      this._hass.callWS({
+        type: "call_service", domain: "backplane", service: "remove_manual_link",
+        service_data: { id: act.dataset.removeManualLink }, return_response: true,
+      }).then((result) => {
+        const response = result && (result.response || result);
+        this._manualLinks = (response && response.links) || this._manualLinks.filter((link) => link.id !== act.dataset.removeManualLink);
+        this._graph = buildMapGraph(this._hass, this._config, this._manualLinks);
+        this._sel = null;
+        this._render();
+      }).catch((err) => console.warn("Backplane could not remove manual link", err));
       return;
     }
     if (act && act.dataset.more) {
@@ -2704,6 +2811,33 @@ class BackplaneMap extends HTMLElement {
         this._hass.callService("backplane", "scan_lldp").catch((err) => {
           console.warn("Backplane LLDP scan failed", err);
         });
+      } else if (a === "link-devices") {
+        this._sel = { type: "manual-form" };
+        this._render();
+      } else if (a === "save-manual-link") {
+        const value = (name) => this.shadowRoot.querySelector(`[data-manual="${name}"]`)?.value || "";
+        const entityA = value("entity-a");
+        const entityB = value("entity-b");
+        if (!entityA || !entityB || entityA === entityB) {
+          window.alert("Choose two different devices.");
+          return;
+        }
+        const data = {
+          id: (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : `manual-${Date.now()}`,
+          entity_a: entityA,
+          entity_b: entityB,
+          port_a: value("port-a"),
+          port_b: value("port-b"),
+        };
+        this._hass.callWS({ type: "call_service", domain: "backplane", service: "add_manual_link", service_data: data, return_response: true })
+          .then((result) => {
+            const response = result && (result.response || result);
+            this._manualLinks = (response && response.links) || [...this._manualLinks, data];
+            this._graph = buildMapGraph(this._hass, this._config, this._manualLinks);
+            this._sel = null;
+            this._render();
+          })
+          .catch((err) => { console.warn("Backplane could not save manual link", err); window.alert("Could not save the manual link. Check Home Assistant notifications/logs."); });
       } else if (a === "png" || a === "svg") this._export(a);
       return;
     }

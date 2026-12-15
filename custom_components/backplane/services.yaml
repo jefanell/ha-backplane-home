@@ -11,4 +11,47 @@ add_neighbor:
       required: true
       selector:
         text:
+get_manual_links:
+  name: Get manual topology links
+  description: Return the manually associated Backplane device links saved by the integration.
+add_manual_link:
+  name: Add manual topology link
+  description: Save a link between two Backplane devices, optionally including each device's port.
+  fields:
+    id:
+      name: Link ID
+      required: true
+      selector:
+        text:
+    entity_a:
+      name: First device entity
+      required: true
+      selector:
+        entity:
+          integration: backplane
+          domain: sensor
+    entity_b:
+      name: Second device entity
+      required: true
+      selector:
+        entity:
+          integration: backplane
+          domain: sensor
+    port_a:
+      name: First device port
+      selector:
+        text:
+    port_b:
+      name: Second device port
+      selector:
+        text:
+remove_manual_link:
+  name: Remove manual topology link
+  description: Remove a saved manual topology association.
+  fields:
+    id:
+      name: Link ID
+      required: true
+      selector:
+        text:
 health_report:

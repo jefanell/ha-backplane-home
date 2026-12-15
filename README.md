@@ -44,13 +44,13 @@
 
 ## Features
 
-- **Network map** - all Backplane devices in one live diagram, built automatically from LLDP and the MAC tables: tree from the internet uplink down, links coloured by load and drawn thicker for faster speeds, trunks as double lines with a badge, moving dots for live traffic, offline devices kept in place with a red dashed link, endpoints grouped per device, several sites with a VPN link between them, zoom, drag, PNG/SVG export with a "hide names" switch
+- **Network map** - all Backplane devices in one live diagram, built automatically from LLDP and the MAC tables, with saved manual links for devices that do not report LLDP/CDP: tree from the internet uplink down, links coloured by load and drawn thicker for faster speeds, trunks as double lines with a badge, moving dots for live traffic, offline devices kept in place with a red dashed link, endpoints grouped per device, several sites with a VPN link between them, zoom, drag, PNG/SVG export with a "hide names" switch
 - **Front panel** - every port drawn like the real switch (odd/even rows, SFP/SFP+/QSFP cages, long interface names shortened like the CLI: `Fo 0/0`, `Te 0/24`, `Gi 1/0/1`), link LED coloured by speed (10M / 100M / 1G / 2.5G / 5G / 10G / 25G / 40G / 100G, the legend lists only the speeds in use), activity LED blinking with real traffic, utilisation bar per port
 - **PoE** - budget bar, powered ports with a bolt icon and per-port watts (HP/Aruba ProCurve)
 - **Trunks** - static and LACP trunks (ifStackTable) highlighted around their member ports
 - **LLDP and CDP** - neighbors per port (name and remote port), shown on the panel and in a list; Cisco CDP is read through the existing SNMP session and eligible switch neighbors are offered for manual setup
 - **Who is on which port** - the switch MAC table is matched with the devices Home Assistant already knows (and with the ARP table of a router), so a port shows *omv-qnap* instead of just *1 Gbit*
-- **Topology** - devices in one card that see each other via LLDP are connected with an animated link line (ports, speed, live traffic)
+- **Topology** - click **Link devices** on the network map to create a persistent association between any two Backplane devices, with optional port labels; select the line to remove it later
 - **Health score** - 0-100 per device with findings: hardware failures, PoE budget, rising error/CRC counters, flapping ports, half duplex, degraded trunks, saturated ports, broadcast storms, spanning-tree instability (loops), high CPU, recent reboots
 - **PoE restart** - one button per PoE port power-cycles the connected device (camera, access point, phone); needs SNMP write access
 - **Switch discovery** - neighbours found via LLDP or CDP (switches and routers with a management address) are offered as "Discovered" in Home Assistant for manual setup
