@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.6";
+const BP_VERSION = "0.10.7";
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -391,7 +391,17 @@ class BackplaneCard extends HTMLElement {
       throw new Error("Backplane: set 'entity' or 'entities' (sensor.*_backplane)");
     }
     const list = config.entities || [config.entity];
-    this._items = list.map((item) => (typeof item === "string" ? { entity: item } : item));
+    this._items = list
+      .map((item, index) => ({ item: typeof item === "string" ? { entity: item } : item, index }))
+      .sort((a, b) => {
+        const ao = orderNumber(a.item.order);
+        const bo = orderNumber(b.item.order);
+        if (ao !== null && bo !== null) return ao - bo || a.index - b.index;
+        if (ao !== null) return -1;
+        if (bo !== null) return 1;
+        return a.index - b.index;
+      })
+      .map(({ item }) => item);
     this._config = config;
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
@@ -1276,6 +1286,12 @@ const APPEARANCE_KEYS = [
   "chassis_color",
 ];
 
+const orderField = (entityId) => `order_${String(entityId).replace(/[^a-z0-9]/gi, "_")}`;
+const orderNumber = (value) => {
+  const n = Number(value);
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(n) && n >= 1 ? n : null;
+};
+
 class BackplaneCardEditor extends HTMLElement {
   setConfig(config) {
     this._config = { ...config };
@@ -1293,6 +1309,7 @@ class BackplaneCardEditor extends HTMLElement {
       this._form.computeLabel = (schema) =>
         ({
           entities: "Backplane devices",
+          ordering: "Switch card order",
           sfp_ports: "SFP ports at the end (empty = auto)",
           topology: "Show topology links",
           appearance: "Appearance",
@@ -1312,8 +1329,36 @@ class BackplaneCardEditor extends HTMLElement {
       this.appendChild(this._form);
     }
     const list = this._config.entities || (this._config.entity ? [this._config.entity] : []);
+    const configuredItems = list.map((e) => (typeof e === "string" ? { entity: e } : e));
+    const labels = {};
+    const orderSchema = configuredItems.map((item) => {
+      const key = orderField(item.entity);
+      const state = this._hass && this._hass.states[item.entity];
+      const label = (state && (state.attributes.friendly_name || state.attributes.system?.name)) || item.entity;
+      labels[key] = `Order: ${label}`;
+      return { name: key, selector: { number: { min: 1, max: 999, step: 1, mode: "box" } } };
+    });
+    this._form.computeLabel = (schema) => labels[schema.name] || ({
+      entities: "Backplane devices",
+      ordering: "Switch card order",
+      sfp_ports: "SFP ports at the end (empty = auto)",
+      topology: "Show topology links",
+      appearance: "Appearance",
+      style: "Style",
+      accent_color: "Accent colour (e.g. #00bceb, var(--primary-color))",
+      background: "Card background",
+      border_color: "Border colour",
+      border_width: "Border width (px)",
+      border_radius: "Border radius (px)",
+      glow: "Glow",
+      glow_color: "Glow colour",
+      glow_blur: "Glow blur (px)",
+      glow_spread: "Glow spread (px)",
+      chassis_color: "Switch chassis colour",
+    })[schema.name] || schema.name;
     this._form.schema = [
       { name: "entities", selector: { entity: { multiple: true, filter: { integration: "backplane", domain: "sensor" } } } },
+      ...(orderSchema.length ? [{ name: "ordering", type: "expandable", flatten: true, icon: "mdi:sort-numeric-ascending", schema: orderSchema }] : []),
       { name: "sfp_ports", selector: { number: { min: 0, max: 8, mode: "box" } } },
       { name: "topology", selector: { boolean: {} } },
       {
@@ -1369,6 +1414,10 @@ class BackplaneCardEditor extends HTMLElement {
       style: this._config.style || "gold",
       glow: typeof this._config.glow === "string" ? this._config.glow : this._config.glow === false ? "none" : "",
     };
+    for (const item of configuredItems) {
+      const order = orderNumber(item.order);
+      if (order !== null) data[orderField(item.entity)] = order;
+    }
     for (const key of APPEARANCE_KEYS) {
       if (key !== "style" && key !== "glow" && this._config[key] !== undefined) data[key] = this._config[key];
     }
@@ -1380,7 +1429,17 @@ class BackplaneCardEditor extends HTMLElement {
     const previous = this._config.entities || (this._config.entity ? [this._config.entity] : []);
     const byId = {};
     for (const e of previous) byId[typeof e === "string" ? e : e.entity] = e;
-    const config = { ...this._config, entities: (value.entities || []).map((id) => byId[id] || id) };
+    const config = {
+      ...this._config,
+      entities: (value.entities || []).map((id) => {
+        const previousItem = byId[id];
+        const item = typeof previousItem === "string" || !previousItem ? { entity: id } : { ...previousItem };
+        const order = orderNumber(value[orderField(id)]);
+        if (order === null) delete item.order;
+        else item.order = order;
+        return item;
+      }),
+    };
     delete config.entity;
     if (value.sfp_ports === undefined || value.sfp_ports === null || value.sfp_ports === "") delete config.sfp_ports;
     else config.sfp_ports = Number(value.sfp_ports);
@@ -1889,6 +1948,7 @@ class BackplaneMap extends HTMLElement {
     this._orient = null;
     this._manualLinks = [];
     this._manualLinksLoadedAt = 0;
+    this._diagramCollapsed = null;
   }
 
   static getStubConfig(hass) {
@@ -2060,6 +2120,30 @@ class BackplaneMap extends HTMLElement {
     }
   }
 
+  _collapseKey() {
+    const id = this._config.id || mapItems(this._config).map((item) => item.entity).join(",");
+    return `backplane-map-collapsed:${id}`;
+  }
+
+  _isDiagramCollapsed() {
+    if (this._diagramCollapsed !== null) return this._diagramCollapsed;
+    try {
+      return window.localStorage.getItem(this._collapseKey()) === "true";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  _toggleDiagram() {
+    this._diagramCollapsed = !this._isDiagramCollapsed();
+    try {
+      window.localStorage.setItem(this._collapseKey(), String(this._diagramCollapsed));
+    } catch (err) {
+      // The map still collapses until the card is removed if storage is unavailable.
+    }
+    this._render();
+  }
+
   // per-link traffic history for the details panel (this browser session, 1 h)
   _remember() {
     const now = Date.now();
@@ -2106,6 +2190,7 @@ class BackplaneMap extends HTMLElement {
     const height = Math.max(300, Math.min(1400, num(this._config.height) || (this._narrow ? 460 : 560)));
     const showSide = this._config.details !== false || (this._sel && this._sel.type === "manual-form");
     const vertical = this._orientation !== "horizontal";
+    const collapsed = this._isDiagramCollapsed();
 
     const header = `<div class="mhdr">
       <div><div class="mttl">${esc(title)}</div>
@@ -2114,12 +2199,15 @@ class BackplaneMap extends HTMLElement {
         <span class="chip ${online < devices.length ? "bad" : ""}">Online <b>${online}/${devices.length}</b></span>
         ${hottest != null ? `<span class="chip">Hottest link <b style="color:${utilColor(hottest)}">${esc(Math.round(hottest))} %</b></span>` : ""}
       </div></div>`;
-    const tools = `<div class="tools">
+    const tools = collapsed
+      ? `<div class="tools"><button class="tb" data-act="toggle-diagram">Expand diagram</button></div>`
+      : `<div class="tools">
       <button class="tb ${vertical ? "on" : ""}" data-act="vertical">Top down</button>
       <button class="tb ${vertical ? "" : "on"}" data-act="horizontal">Left to right</button>
       <button class="tb" data-act="fit">Fit</button>
       <button class="tb" data-act="scan-lldp" title="Refresh LLDP and CDP neighbors on every Backplane switch">Scan LLDP</button>
       <button class="tb" data-act="link-devices" title="Create a manual link between two devices">Link devices</button>
+      <button class="tb" data-act="toggle-diagram">Collapse diagram</button>
       <button class="tb" data-act="reset" title="Forget dragged positions">Reset layout</button>
       <button class="tb ${this._hidden ? "on" : ""}" data-act="names">Hide names</button>
       <button class="tb right" data-act="png">Export PNG</button>
@@ -2132,7 +2220,7 @@ class BackplaneMap extends HTMLElement {
       <span><i style="border-color:${MAP_DOWN};border-top-style:dashed"></i>down</span>
       ${this._config.vpn ? `<span><i style="border-color:${MAP_VPN};border-top-style:dashed"></i>${esc(this._vpnLabel())}</span>` : ""}
       <span>moving dots = live traffic &middot; drag nodes, scroll to zoom</span></div>`;
-    const body = `<div class="mbody ${this._narrow || !showSide ? "narrow" : ""}">
+    const body = collapsed ? "" : `<div class="mbody ${this._narrow || !showSide ? "narrow" : ""}">
       <div><div class="stage" style="height:${height}px">${svg}</div>${legend}</div>
       ${showSide ? `<div class="side">${this._sidePanel()}</div>` : ""}</div>`;
     this.shadowRoot.innerHTML = `<style>${STYLE}${MAP_STYLE}</style><ha-card style="${esc(appearanceVars(this._config))}">${header}${tools}${body}</ha-card>`;
@@ -2814,6 +2902,8 @@ class BackplaneMap extends HTMLElement {
       } else if (a === "link-devices") {
         this._sel = { type: "manual-form" };
         this._render();
+      } else if (a === "toggle-diagram") {
+        this._toggleDiagram();
       } else if (a === "save-manual-link") {
         const value = (name) => this.shadowRoot.querySelector(`[data-manual="${name}"]`)?.value || "";
         const entityA = value("entity-a");

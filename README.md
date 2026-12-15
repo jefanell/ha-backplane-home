@@ -44,7 +44,7 @@
 
 ## Features
 
-- **Network map** - all Backplane devices in one live diagram, built automatically from LLDP and the MAC tables, with saved manual links for devices that do not report LLDP/CDP: tree from the internet uplink down, links coloured by load and drawn thicker for faster speeds, trunks as double lines with a badge, moving dots for live traffic, offline devices kept in place with a red dashed link, endpoints grouped per device, several sites with a VPN link between them, zoom, drag, PNG/SVG export with a "hide names" switch
+- **Network map** - all Backplane devices in one live diagram, built automatically from LLDP and the MAC tables, with saved manual links for devices that do not report LLDP/CDP: tree from the internet uplink down, links coloured by load and drawn thicker for faster speeds, trunks as double lines with a badge, moving dots for live traffic, offline devices kept in place with a red dashed link, endpoints grouped per device, several sites with a VPN link between them, zoom, drag, PNG/SVG export, a "hide names" switch and a collapsible diagram
 - **Front panel** - every port drawn like the real switch (odd/even rows, SFP/SFP+/QSFP cages, long interface names shortened like the CLI: `Fo 0/0`, `Te 0/24`, `Gi 1/0/1`), link LED coloured by speed (10M / 100M / 1G / 2.5G / 5G / 10G / 25G / 40G / 100G, the legend lists only the speeds in use), activity LED blinking with real traffic, utilisation bar per port
 - **PoE** - budget bar, powered ports with a bolt icon and per-port watts (HP/Aruba ProCurve)
 - **Trunks** - static and LACP trunks (ifStackTable) highlighted around their member ports
@@ -275,7 +275,7 @@ Findings and thresholds:
 
 ## Network map
 
-A second card draws every Backplane device as one network diagram. Nothing is placed by hand: links come from LLDP (switch to switch, router to host), the uplink from the WAN port, endpoints from the MAC tables.
+A second card draws every Backplane device as one network diagram. Links come from LLDP (switch to switch, router to host), saved manual associations, the uplink from the WAN port, and endpoints from the MAC tables. Use **Collapse diagram** to hide the map while keeping its title and status visible; the collapsed state is remembered in that browser.
 
 ```yaml
 type: custom:backplane-map
@@ -357,6 +357,7 @@ entities:
 | Option | Description |
 |---|---|
 | `entity` / `entities` | one or more `sensor.*_backplane` entities |
+| `order` (per entity) | number each device to choose its position below the diagram; lower numbers appear first, unnumbered devices follow in their configured order |
 | `sfp_ports` | number of SFP ports at the end (auto: 4 for 28/52-port switches) |
 | `topology` | `false` hides the link diagram between devices |
 | `style` | Cisco Cloud Control (default; existing `gold` style values remain supported), `theme` (follows your Home Assistant theme: card background, border, radius, shadow and primary colour) or `minimal` (no frame, no glow) |
