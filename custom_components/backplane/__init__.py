@@ -14,10 +14,11 @@ from homeassistant.const import Platform
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.helpers import config_validation as cv, discovery_flow
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .const import CARD_FILENAME, DEFAULT_PORT, DOMAIN, URL_BASE, VERSION
-from .coordinator import BackplaneCoordinator
+from .coordinator import BackplaneCoordinator, _neighbor_identity
 from .health import render_report
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
@@ -34,6 +35,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         [StaticPathConfig(URL_BASE, str(www), cache_headers=False)]
     )
     add_extra_js_url(hass, f"{URL_BASE}/{CARD_FILENAME}?v={VERSION}")
+    ignored_store: Store[dict[str, list[str]]] = Store(hass, 1, f"{DOMAIN}.ignored_neighbors")
+    ignored_data = await ignored_store.async_load() or {}
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data["ignored_store"] = ignored_store
+    domain_data["ignored_neighbors"] = set(ignored_data.get("hosts", []))
+    domain_data["ignored_neighbor_names"] = set(ignored_data.get("names", []))
 
     async def _health_report(call: ServiceCall) -> ServiceResponse:
         devices = []
@@ -120,12 +127,44 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             )
             return
 
+    async def _ignore_neighbor(call: ServiceCall) -> None:
+        """Persist an LLDP/CDP address so discovery never offers it again."""
+        host = call.data["host"].strip()
+        name = _neighbor_identity(call.data.get("name", ""))
+        data = hass.data.setdefault(DOMAIN, {})
+        ignored = data.setdefault("ignored_neighbors", set())
+        ignored_names = data.setdefault("ignored_neighbor_names", set())
+        changed = host not in ignored or (name and name not in ignored_names)
+        if not changed:
+            return
+        ignored.add(host)
+        if name:
+            ignored_names.add(name)
+        store = data.get("ignored_store")
+        if store is not None:
+            await store.async_save({"hosts": sorted(ignored), "names": sorted(ignored_names)})
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            coordinator = getattr(entry, "runtime_data", None)
+            if coordinator is not None:
+                coordinator._withdraw_suggestion(host)
+        for flow in hass.config_entries.flow.async_progress_by_handler(
+            DOMAIN, match_context={"source": SOURCE_INTEGRATION_DISCOVERY}
+        ):
+            if flow.get("context", {}).get("unique_id") == f"{host}:{DEFAULT_PORT}":
+                hass.config_entries.flow.async_abort(flow["flow_id"])
+
     hass.services.async_register(DOMAIN, "scan_lldp", _scan_lldp, schema=vol.Schema({}))
     hass.services.async_register(
         DOMAIN,
         "add_neighbor",
         _add_neighbor,
         schema=vol.Schema({vol.Required("host"): cv.string}),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "ignore_neighbor",
+        _ignore_neighbor,
+        schema=vol.Schema({vol.Required("host"): cv.string, vol.Optional("name", default=""): cv.string}),
     )
     return True
 

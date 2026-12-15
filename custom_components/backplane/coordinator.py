@@ -138,6 +138,14 @@ from .vendors import detect_vendor
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _neighbor_identity(value: str) -> str:
+    """Normalize advertised names so one switch's SVIs collapse to one identity."""
+    name = value.strip().lower().rstrip(".")
+    if not name or re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", name):
+        return ""
+    return name.split(".", 1)[0]
+
 # Small vendor table (IEEE OUI) for devices Home Assistant does not know
 _OUI = {
     "00:08:9b": "QNAP",
@@ -675,16 +683,40 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _offer_neighbours(self, info: StaticInfo) -> None:
         """Suggest LLDP neighbour switches that answer SNMP and are not set up yet."""
+        domain_data = self.hass.data.setdefault(DOMAIN, {})
+        ignored = domain_data.get("ignored_neighbors", set())
+        ignored_names = domain_data.get("ignored_neighbor_names", set())
         known = {
             entry.data.get(CONF_HOST)
             for entry in self.hass.config_entries.async_entries(DOMAIN, include_ignore=True, include_disabled=True)
         }
+        known_names: set[str] = set()
+        for entry in self.hass.config_entries.async_entries(DOMAIN, include_ignore=True, include_disabled=True):
+            names = [entry.title]
+            static = getattr(getattr(entry, "runtime_data", None), "static", None)
+            if static is not None:
+                names.append(static.name)
+            known_names.update(identity for name in names if (identity := _neighbor_identity(name)))
         enabled = bool(self.config_entry.options.get(CONF_SUGGEST_NEIGHBOURS, True))
+        seen_names: set[str] = set()
         for neighbour in info.neighbors.values():
             ip = neighbour.get("ip")
+            name = neighbour.get("name") or ip or ""
+            identity = _neighbor_identity(name)
             if not ip or ip in known or ip == self.host:
                 continue
             known.add(ip)
+            # A Catalyst switch can advertise every SVI address in CDP/LLDP.
+            # Its hostname is stable across those records, so do not offer
+            # its other routed interface addresses as separate devices.
+            if ip in ignored or identity in ignored_names or identity in known_names:
+                self._withdraw_suggestion(ip)
+                continue
+            if identity and identity in seen_names:
+                self._withdraw_suggestion(ip)
+                continue
+            if identity:
+                seen_names.add(identity)
             if not enabled or not neighbour.get("offer"):
                 self._withdraw_suggestion(ip)
                 continue
@@ -697,14 +729,14 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     context={"source": SOURCE_INTEGRATION_DISCOVERY},
                     data={
                         CONF_HOST: ip,
-                        CONF_NAME: neighbour.get("name") or ip,
+                        CONF_NAME: name,
                         "source_entry": self.config_entry.entry_id,
                     },
                 )
                 continue
             self.config_entry.async_create_background_task(
                 self.hass,
-                self._probe_and_offer(ip, neighbour.get("name") or ip),
+                self._probe_and_offer(ip, name),
                 f"{DOMAIN} probe {ip}",
             )
 
@@ -728,6 +760,13 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             cache[ip] = (now, answers)
             _LOGGER.debug("Neighbour %s (%s) answers SNMP: %s", name, ip, answers)
         if not answers:
+            self._withdraw_suggestion(ip)
+            return
+        domain_data = self.hass.data.setdefault(DOMAIN, {})
+        if (
+            ip in domain_data.get("ignored_neighbors", set())
+            or _neighbor_identity(name) in domain_data.get("ignored_neighbor_names", set())
+        ):
             self._withdraw_suggestion(ip)
             return
         discovery_flow.async_create_flow(

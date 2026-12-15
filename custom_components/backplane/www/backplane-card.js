@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.3";
+const BP_VERSION = "0.10.4";
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -30,7 +30,8 @@ const fmtDur = (seconds) => {
 };
 
 // uplink port: named wan* by the device or renamed to "WAN" via port_names
-const isWanPort = (p) => /^wan/i.test(p.n) || /^wan$/i.test(p.a || "");
+const isWanPort = (p) => !!p.bp_wan || /^wan/i.test(p.n) || /^wan$/i.test(p.a || "");
+const isMx75 = (sys) => /\bmx75\b/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`);
 // CLI-style short interface names (Dell OS, Cisco IOS, Arista …)
 const SHORT_PORT = [
   [/^hundredGig(abit)?E(thernet)?\s*/i, "Hu "],
@@ -54,7 +55,7 @@ const clip = (text, max) => {
   return t.length > max ? `${t.slice(0, max - 1)}\u2026` : t;
 };
 const panelLabel = (p) =>
-  /^wan/i.test(p.n) ? p.n.toUpperCase() : /^wan$/i.test(p.a || "") ? "WAN" : clip(shortPort(p.n), 9);
+  p.bp_label || (/^wan/i.test(p.n) ? p.n.toUpperCase() : /^wan$/i.test(p.a || "") ? "WAN" : clip(shortPort(p.n), 9));
 // QSFP / SFP28 / SFP+ cages: flagged by the device, or obvious from name / speed
 const isCagePort = (p) =>
   !!p.f ||
@@ -296,6 +297,8 @@ const STYLE = `
   .li .p { color: var(--_bp-a); font-weight: 600; min-width: 34px; }
   .li .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .li .r { opacity: .7; font-size: 11px; white-space: nowrap; }
+  .nb-actions { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+  .tb.mini { font-size: 10px; padding: 2px 6px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px 10px; }
   .kv { min-width: 0; }
   .kv .k { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; opacity: .6; }
@@ -342,6 +345,8 @@ class BackplaneCard extends HTMLElement {
     super();
     this._selected = {};
     this._neighborOpen = {};
+    this._ignoredNeighbors = new Set();
+    this._ignoredNeighborNames = new Set();
     this._poeOpen = {};
     this._vlanView = {};
     this._vctx = null;
@@ -496,7 +501,30 @@ class BackplaneCard extends HTMLElement {
   // ---------------------------------------------------------------- events
 
   _onClick(ev) {
-    const target = ev.composedPath().find((el) => el.dataset && (el.dataset.port || el.dataset.close || el.dataset.vlan));
+    const path = ev.composedPath();
+    const action = path.find((el) => el.dataset && (el.dataset.addNeighbor || el.dataset.ignoreNeighbor));
+    if (action && action.dataset.addNeighbor) {
+      this._hass.callService("backplane", "add_neighbor", { host: action.dataset.addNeighbor }).catch((err) => {
+        console.warn("Backplane could not start neighbor setup", err);
+      });
+      return;
+    }
+    if (action && action.dataset.ignoreNeighbor) {
+      const host = action.dataset.ignoreNeighbor;
+      const name = action.dataset.ignoreName || "";
+      const identity = name.toLowerCase().split(".")[0];
+      this._ignoredNeighbors.add(host);
+      if (identity) this._ignoredNeighborNames.add(identity);
+      this._render();
+      this._hass.callService("backplane", "ignore_neighbor", { host, name }).catch((err) => {
+        this._ignoredNeighbors.delete(host);
+        if (identity) this._ignoredNeighborNames.delete(identity);
+        this._render();
+        console.warn("Backplane could not ignore neighbor", err);
+      });
+      return;
+    }
+    const target = path.find((el) => el.dataset && (el.dataset.port || el.dataset.close || el.dataset.vlan));
     if (!target) return;
     const entity = target.dataset.entity;
     if (target.dataset.vlan) {
@@ -596,7 +624,16 @@ class BackplaneCard extends HTMLElement {
     const offline = isOffline(state);
     const conn = a.conn || {};
     const names = item.port_names || {};
-    const ports = a.ports.map(normPort).map((p) => (names[p.n] ? { ...p, a: String(names[p.n]) } : p));
+    const ports = a.ports.map(normPort).map((p) => {
+      const named = names[p.n] ? { ...p, a: String(names[p.n]) } : p;
+      if (!isMx75(sys)) return named;
+      const match = /^port(\d+)$/i.exec(named.n);
+      if (!match) return named;
+      const number = Number(match[1]);
+      return number <= 3
+        ? { ...named, bp_wan: true, bp_label: `WAN ${number}` }
+        : { ...named, bp_label: `LAN ${number - 3}` };
+    });
     const allEth = ports.filter((p) => p.k === "eth");
     const physical = this._physicalPorts(sys, allEth);
     const eth = physical.front;
@@ -644,7 +681,7 @@ class BackplaneCard extends HTMLElement {
     ].join("");
 
     const selected = this._selected[item.entity];
-    const smallDevice = sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth).copper.length <= 8;
+    const smallDevice = isMx75(sys) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = this._narrow && !smallDevice
       ? this._renderStacked(item, sys, eth, lagColor, selected, a.sensors || [], poe)
       : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, this._narrow ? 3 : 0);
@@ -724,6 +761,15 @@ class BackplaneCard extends HTMLElement {
   }
 
   _physicalPorts(sys, ports) {
+    // The MX75 front panel is WAN1 (1GbE SFP), WAN2-3 (RJ45),
+    // followed by ten dedicated LAN RJ45 ports (LAN1-10).
+    if (isMx75(sys)) {
+      const front = ports.filter((p) => /^port(?:[1-9]|1[0-3])$/i.test(p.n));
+      if (front.length) {
+        const frontIds = new Set(front.map((p) => p.i));
+        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+      }
+    }
     // C9300-48UXM with the installed C9300-NM-8X: 48 copper access jacks
     // (1-36 multigig, 37-48 multigig/10G) and eight SFP+ module cages.
     // IOS also exposes alternate-speed, stack, app-hosting and management
@@ -784,7 +830,14 @@ class BackplaneCard extends HTMLElement {
     return `<div class="box"><h4>Other measured interfaces <span>${ports.length} · not front-panel jacks</span></h4><div class="list">${rows}</div></div>`;
   }
 
-  _layout(item, eth, row = false) {
+  _layout(item, eth, row = false, sys = {}) {
+    if (isMx75(sys)) {
+      return {
+        copper: eth.filter((p) => !/^port1$/i.test(p.n)),
+        fiber: eth.filter((p) => /^port1$/i.test(p.n)),
+        fiberFirst: true,
+      };
+    }
     // device describes its own front panel (bp-ports): one row in that order
     if (row) return { copper: eth, fiber: [] };
     if (eth.some((p) => p.f)) {
@@ -797,8 +850,8 @@ class BackplaneCard extends HTMLElement {
       return { copper: eth.filter((p) => !isCagePort(p)), fiber: cages };
     }
     let sfp = item.sfp_ports ?? this._config.sfp_ports;
-    if (sfp == null && /ms390-48ux/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) sfp = 8;
-    if (sfp == null && /c9200cx-12[pt]-2x2g/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) sfp = 2;
+    if (sfp == null && /ms390-48ux/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`)) sfp = 8;
+    if (sfp == null && /c9200cx-12[pt]-2x2g/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`)) sfp = 2;
     if (sfp == null) sfp = eth.length === 28 || eth.length === 52 ? 4 : 0;
     sfp = Math.max(0, Math.min(sfp, eth.length));
     const copper = eth.slice(0, eth.length - sfp);
@@ -832,7 +885,7 @@ class BackplaneCard extends HTMLElement {
       ["PoE", poe ? (poe.on ? "#ffb300" : "#555") : null],
     ].filter((led) => led[1]);
     // only when the top bank reserves room for an SFP group (otherwise it would cover ports)
-    const hasFiber = this._layout(item, eth, sys.layout === "row").fiber.length > 0;
+    const hasFiber = this._layout(item, eth, sys.layout === "row", sys).fiber.length > 0;
     const brandBlock = hasFiber && width - x0 > 80
       ? `${item.logo ? `<image href="${esc(item.logo)}" x="${x0}" y="18" width="100" height="38" preserveAspectRatio="xMinYMid meet"/>` : wordmark(sys.manufacturer, x0, 22, width - x0 - 22)}
         <text x="${x0}" y="${item.logo ? 70 : 62}" fill="#e0e0e0" font-size="11">${esc(clip(sys.model, 18))}</text>
@@ -856,10 +909,12 @@ class BackplaneCard extends HTMLElement {
 
   _renderPanel(item, sys, eth, lagColor, selected, sensors, poe, part, bare = false) {
     const row = sys.layout === "row";
-    let { copper, fiber } = this._layout(item, eth, row);
+    const portLayout = this._layout(item, eth, row, sys);
+    let { copper, fiber } = portLayout;
+    const fiberFirst = !!portLayout.fiberFirst;
     const compact = part > 0;
     const fiberAll = fiber.length;
-    const single = copper.length <= 8 || (row && copper.length <= 12);
+    const single = isMx75(sys) || copper.length <= 8 || (row && copper.length <= 12);
     if (compact && part !== 3) {
       const totalCols = Math.ceil(copper.length / 2);
       const split = Math.min(totalCols, Math.max(1, Math.ceil(totalCols / 2 / 6) * 6)) * 2;
@@ -883,8 +938,10 @@ class BackplaneCard extends HTMLElement {
     const groups = Math.max(1, Math.ceil(cols / GROUP));
     const copperWidth = cols * PITCH + (groups - 1) * GROUP_GAP + wanGap;
     const fiberCols = Math.ceil(fiber.length / 2);
-    const fiberX = LEFT + copperWidth + (fiber.length ? 22 : 0);
-    let width = fiberX + fiberCols * PITCH + 26;
+    const fiberWidth = fiberCols * PITCH;
+    const copperX = LEFT + (fiberFirst && fiber.length ? fiberWidth + 22 : 0);
+    const fiberX = LEFT + (fiberFirst ? 0 : copperWidth + (fiber.length ? 22 : 0));
+    let width = LEFT + copperWidth + (fiber.length ? 22 + fiberWidth : 0) + 26;
     if (part === 1 && fiberAll) width += 22 + Math.ceil(fiberAll / 2) * PITCH;
     let height = ROW2 + PH + 30;
     if (single) {
@@ -1021,9 +1078,9 @@ class BackplaneCard extends HTMLElement {
       if (!single && /ws-c3560cpd-8pt-s/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`) && /(?:0\/9|1\/0\/9)$/i.test(port.n)) pastWan = wanGap;
       const col = single ? k : Math.floor(k / 2);
       const bottom = single ? false : k % 2 === 1;
-      const x = LEFT + col * PITCH + Math.floor(col / GROUP) * GROUP_GAP + pastWan;
+      const x = copperX + col * PITCH + Math.floor(col / GROUP) * GROUP_GAP + pastWan;
       parts.push(place(port, x, bottom ? ROW2 : TOP, bottom, isCagePort(port)));
-      if (single && isWanPort(port)) pastWan = wanGap;
+      if (single && (isMx75(sys) ? /^port3$/i.test(port.n) : isWanPort(port))) pastWan = wanGap;
     });
     fiber.forEach((port, k) => {
       const col = Math.floor(k / 2);
@@ -1114,7 +1171,9 @@ class BackplaneCard extends HTMLElement {
   }
 
   _renderNeighbors(item, eth) {
-    const withNb = [...eth, ...lagPorts(item, this._hass)].filter((p) => p.nb || (p.mac && p.mac.length && p.mac.length <= 3 && p.mac.some(macName)));
+    const withNb = [...eth, ...lagPorts(item, this._hass)].filter((p) =>
+      (p.nb && !this._ignoredNeighbors.has(p.nb.ip) && !this._ignoredNeighborNames.has(String(p.nb.name || "").toLowerCase().split(".")[0])) || (!p.nb && p.mac && p.mac.length && p.mac.length <= 3 && p.mac.some(macName)),
+    );
     const busiest = eth
       .filter((p) => p.up)
       .sort((a, b) => Math.max(b.in, b.out) - Math.max(a.in, a.out))
@@ -1125,7 +1184,8 @@ class BackplaneCard extends HTMLElement {
             (p) => `<div class="li" data-port="${p.i}" data-entity="${esc(item.entity)}">
               <span class="p" title="${esc(p.n)}">${esc(shortPort(p.n))}</span>
               <span class="n">${esc(p.nb ? p.nb.name || (p.mac || []).map((m) => m.n).find(Boolean) || p.a || p.nb.descr || "unknown" : [...new Set(p.mac.map(macName).filter(Boolean))].join(", "))}</span>
-              <span class="r">${esc(p.nb ? p.nb.port || "LLDP" : (p.mac.find((m) => m.ip) || {}).ip || "MAC")}</span></div>`,
+              <span class="r">${esc(p.nb ? p.nb.port || "LLDP" : (p.mac.find((m) => m.ip) || {}).ip || "MAC")}</span>
+              ${p.nb && p.nb.ip ? `<span class="nb-actions"><button class="tb mini" data-add-neighbor="${esc(p.nb.ip)}">Probe / add</button><button class="tb mini" data-ignore-neighbor="${esc(p.nb.ip)}" data-ignore-name="${esc(p.nb.name || "")}">Ignore</button></span>` : ""}</div>`,
           )
           .join("")
       : `<div class="muted">No neighbours or known devices found.</div>`;
@@ -1782,6 +1842,8 @@ class BackplaneMap extends HTMLElement {
   constructor() {
     super();
     this._view = null;
+    this._ignoredNeighbors = new Set();
+    this._ignoredNeighborNames = new Set();
     this._sel = null;
     this._hist = {};
     this._narrow = false;
@@ -2300,7 +2362,7 @@ class BackplaneMap extends HTMLElement {
       return `${back}<h5>LLDP neighbour</h5><div class="big">${esc(this._label(n))}</div>
         <div class="cards">${this._kc("System", n.descr ? clip(n.descr, 40) : "-")}${this._kc("Address", this._hidden ? "hidden" : n.host || "-")}</div>
         <p style="margin-top:10px">Seen by Backplane over LLDP, not polled itself.</p>
-        ${n.host ? `<button class="tb" data-add-neighbor="${esc(n.host)}">Probe / add to Backplane</button>` : ""}`;
+        ${n.host ? `<div class="nb-actions" style="margin:0"><button class="tb" data-add-neighbor="${esc(n.host)}">Probe / add to Backplane</button><button class="tb" data-ignore-neighbor="${esc(n.host)}" data-ignore-name="${esc(n.name || this._label(n))}">Ignore permanently</button></div>` : ""}`;
     }
     const c = n.conn || {};
     const t = n.totals || {};
@@ -2580,10 +2642,25 @@ class BackplaneMap extends HTMLElement {
 
   _onClick(ev) {
     const path = ev.composedPath();
-    const act = path.find((el) => el.dataset && (el.dataset.act || el.dataset.pickEdge || el.dataset.more || el.dataset.addNeighbor));
+    const act = path.find((el) => el.dataset && (el.dataset.act || el.dataset.pickEdge || el.dataset.more || el.dataset.addNeighbor || el.dataset.ignoreNeighbor));
     if (act && act.dataset.addNeighbor) {
       this._hass.callService("backplane", "add_neighbor", { host: act.dataset.addNeighbor }).catch((err) => {
         console.warn("Backplane could not start neighbor setup", err);
+      });
+      return;
+    }
+    if (act && act.dataset.ignoreNeighbor) {
+      const host = act.dataset.ignoreNeighbor;
+      const name = act.dataset.ignoreName || "";
+      this._ignoredNeighbors.add(host);
+      const identity = name.toLowerCase().split(".")[0];
+      if (identity) this._ignoredNeighborNames.add(identity);
+      this._render();
+      this._hass.callService("backplane", "ignore_neighbor", { host, name }).catch((err) => {
+        this._ignoredNeighbors.delete(host);
+        if (identity) this._ignoredNeighborNames.delete(identity);
+        this._render();
+        console.warn("Backplane could not ignore neighbor", err);
       });
       return;
     }
