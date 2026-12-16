@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.27";
+const BP_VERSION = "0.10.28";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -879,8 +879,7 @@ class BackplaneCard extends HTMLElement {
           const order = (lan, wan) => lan ? Number(lan[1]) : 8 + Number(wan?.[1] || 0);
           return order(aLan, aWan) - order(bLan, bWan);
         });
-      const frontIds = new Set(front.map((p) => p.i));
-      return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+      return { front, other: [] };
     }
     if (isCisco2901(sys, item)) {
       const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)0\/(?:0|1)$/i.test(p.n) || /^(?:Gi|GigabitEthernet)0\/1\/0$/i.test(p.n))
