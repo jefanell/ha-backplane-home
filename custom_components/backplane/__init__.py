@@ -10,7 +10,7 @@ import voluptuous as vol
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVERY
-from homeassistant.const import Platform
+from homeassistant.const import CONF_HOST, Platform
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.helpers import config_validation as cv, discovery_flow
@@ -20,6 +20,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import CARD_FILENAME, DEFAULT_PORT, DOMAIN, URL_BASE, VERSION
 from .coordinator import BackplaneCoordinator, _neighbor_identity
 from .health import render_report
+from .snmp import parse_oid, oid_str
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
@@ -111,8 +112,92 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             ],
         }
 
+    async def _snmp_walk(call: ServiceCall) -> ServiceResponse:
+        """Run a bounded read-only SNMP walk against a configured device."""
+        host = call.data["host"].strip()
+        matching_entry = next(
+            (
+                entry
+                for entry in hass.config_entries.async_entries(DOMAIN)
+                if entry.data.get(CONF_HOST) == host
+                and entry.state is ConfigEntryState.LOADED
+            ),
+            None,
+        )
+        if matching_entry is None:
+            raise vol.Invalid("Host must match a loaded Backplane device")
+
+        oid_text = call.data["oid"].strip().lstrip(".")
+        if not oid_text or any(
+            not part.isascii() or not part.isdigit() for part in oid_text.split(".")
+        ):
+            raise vol.Invalid("OID must be a numeric dotted OID")
+        try:
+            base = parse_oid(oid_text)
+        except (TypeError, ValueError) as err:
+            raise vol.Invalid("OID must be a numeric dotted OID") from err
+        if (
+            len(base) < 2
+            or base[0] not in (0, 1, 2)
+            or base[1] < 0
+            or (base[0] < 2 and base[1] > 39)
+            or len(base) > 128
+            or any(part < 0 or part > 0xFFFFFFFF for part in base)
+        ):
+            raise vol.Invalid("OID is not a valid numeric OID")
+
+        limit = call.data["max_results"]
+        coordinator = matching_entry.runtime_data
+        # Fetch one extra row to distinguish a complete table from a result
+        # truncated at the caller's limit.
+        values = await coordinator.client.walk(base, max_results=limit + 1)
+
+        ordered = list(values.items())
+        truncated = len(ordered) > limit
+
+        def format_value(value: object) -> str | int | float | None:
+            if isinstance(value, bytes):
+                try:
+                    decoded = value.decode("utf-8")
+                except UnicodeDecodeError:
+                    return "0x" + value[:256].hex() + ("…" if len(value) > 256 else "")
+                if all(char.isprintable() or char in "\r\n\t" for char in decoded):
+                    return decoded[:1024] + ("…" if len(decoded) > 1024 else "")
+                return "0x" + value[:256].hex() + ("…" if len(value) > 256 else "")
+            if isinstance(value, tuple) and all(isinstance(part, int) for part in value):
+                return "." + oid_str(value)
+            if isinstance(value, (str, int, float)) or value is None:
+                return value
+            return str(value)
+
+        return {
+            "host": host,
+            "oid": "." + oid_str(base),
+            "count": min(len(ordered), limit),
+            "truncated": truncated,
+            "results": [
+                {"oid": "." + oid_str(base + suffix), "value": format_value(value)}
+                for suffix, value in ordered[:limit]
+            ],
+        }
+
     hass.services.async_register(
         DOMAIN, "health_report", _health_report, supports_response=SupportsResponse.ONLY
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "snmp_walk",
+        _snmp_walk,
+        schema=vol.Schema(
+            {
+                vol.Required("host"): cv.string,
+                vol.Required("oid"): cv.string,
+                vol.Optional("max_results", default=200): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=500)
+                ),
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
     )
 
     async def _scan_lldp(_: ServiceCall) -> None:

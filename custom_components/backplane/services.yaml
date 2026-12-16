@@ -55,3 +55,30 @@ remove_manual_link:
       selector:
         text:
 health_report:
+  name: Health report
+  description: Evaluate all Backplane devices and return HTML, plain text, and structured findings.
+snmp_walk:
+  name: SNMP walk
+  description: Run a read-only, bounded SNMP subtree walk against a loaded Backplane device using its configured credentials.
+  fields:
+    host:
+      name: Device host
+      description: Host address of a loaded Backplane device.
+      required: true
+      selector:
+        text:
+    oid:
+      name: Numeric OID
+      description: Numeric dotted subtree root, for example .1.3.6.1.2.1.31.1.1.1.1
+      required: true
+      selector:
+        text:
+    max_results:
+      name: Maximum results
+      description: The response is capped at 500 rows.
+      default: 200
+      selector:
+        number:
+          min: 1
+          max: 500
+          mode: box

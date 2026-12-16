@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Default-41BDF5.svg" alt="HACS Default"></a>
-  <a href="https://github.com/jefanell/ha-backplane-home/releases"><img src="https://raw.githubusercontent.com/mb26-dev/ha-backplane/main/.github/badge-release.svg" alt="Release v0.10.2"></a>
+  <a href="https://github.com/jefanell/ha-backplane-home/releases"><img src="https://raw.githubusercontent.com/mb26-dev/ha-backplane/main/.github/badge-release.svg" alt="Release v0.10.18"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2025.3%2B-41BDF5" alt="Home Assistant 2025.3+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/SNMP-v2c%20%7C%20v3-00bceb" alt="SNMP v2c | v3">
@@ -58,6 +58,7 @@
 - **Data volume per day** - GB received and sent today per port and per device, resets at local midnight and survives restarts; shown on the card, in the health report and as sensors
 - **Per-port sensors** - receive / transmit rate and utilisation per port for long-term statistics (disabled by default, enable the ports you care about)
 - **Health report** - `backplane.health_report` returns an e-mail ready HTML report (plus plain text and structured findings)
+- **SNMP walk service** - `backplane.snmp_walk` runs a bounded, read-only numeric OID walk against a configured device using its saved credentials; returns rows with full OIDs and decoded values
 - **Hardware health** - power supply / fan status (HP/Aruba ProCurve)
 - **Traffic chart** - last 60 minutes of switched traffic, seeded from the recorder
 - **Port details** - tap a port: speed, in/out, utilisation, errors, VLAN, PoE, trunk, neighbour
@@ -266,6 +267,19 @@ actions:
 <p align="center"><img src="https://raw.githubusercontent.com/mb26-dev/ha-backplane/main/images/health-report.jpg" alt="Health report e-mail" width="560"></p>
 
 For an HTML mail use the SMTP integration's legacy notify action (`notify.<smtp_name>`) with `data: {html: "{{ report.html }}"}`.
+
+## SNMP walk
+
+Use the `backplane.snmp_walk` action in **Developer Tools → Actions** (or an automation) to inspect an OID subtree without exposing the device's credentials. Set `host` to the address of a loaded Backplane device, `oid` to a numeric dotted OID, and optionally `max_results` (1–500, default 200). For example, `.1.3.6.1.2.1.31.1.1.1.1` walks IF-MIB `ifName`. The response includes `host`, `oid`, `count`, `truncated`, and `results` (`oid` and `value` per row). Only configured, loaded Backplane devices are accepted.
+
+For troubleshooting VPN interfaces, run separate walks for:
+
+| Table | OID |
+|---|---|
+| IF-MIB `ifName` | `.1.3.6.1.2.1.31.1.1.1.1` |
+| IF-MIB `ifType` | `.1.3.6.1.2.1.2.2.1.3` |
+| IF-MIB `ifOperStatus` | `.1.3.6.1.2.1.2.2.1.8` |
+| IF-MIB `ifDescr` | `.1.3.6.1.2.1.2.2.1.2` |
 
 Findings and thresholds:
 

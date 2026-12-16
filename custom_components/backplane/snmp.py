@@ -432,8 +432,19 @@ class SnmpClient:
                     result[oid] = value
         return result
 
-    async def walk(self, base: Oid, max_repetitions: int = 10) -> dict[Oid, Any]:
-        """Walk a subtree with GETBULK. Keys are the index suffix below ``base``."""
+    async def walk(
+        self,
+        base: Oid,
+        max_repetitions: int = 10,
+        max_results: int | None = None,
+    ) -> dict[Oid, Any]:
+        """Walk a subtree with GETBULK. Keys are the index suffix below ``base``.
+
+        ``max_results`` bounds diagnostic walks so a caller cannot accidentally
+        return an entire large MIB table through a Home Assistant service.
+        """
+        if max_results is not None and max_results < 1:
+            raise ValueError("max_results must be positive")
         result: dict[Oid, Any] = {}
         current = base
         base_len = len(base)
@@ -452,6 +463,8 @@ class SnmpClient:
                     # agent is not increasing - avoid an endless loop
                     done = True
                     break
+                if max_results is not None and len(result) >= max_results:
+                    return result
                 result[oid[base_len:]] = value
                 current = oid
             if done:
