@@ -136,6 +136,8 @@ class FmcRoutesClient:
         base_url: str,
         username: str,
         password: str,
+        auth_mode: str = "on_prem",
+        domain_id: str = "",
         api_version: str = "7.4.1",
         verify_ssl: bool = True,
     ) -> None:
@@ -143,8 +145,16 @@ class FmcRoutesClient:
         self._base_url = base_url.rstrip("/")
         self._username = username
         self._password = password
+        self._auth_mode = auth_mode
+        self._configured_domain_id = domain_id.strip()
         self._api_version = api_version
         self._verify_ssl = verify_ssl
+
+    def _api_path(self, path: str) -> str:
+        """Add cdFMC's API prefix when using the cloud regional endpoint."""
+        if self._auth_mode == "cloud":
+            return f"/v1/cdfmc{path}"
+        return path
 
     async def _request(
         self,
@@ -154,9 +164,18 @@ class FmcRoutesClient:
         token: str | None = None,
         params: dict[str, str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        headers = {"Accept": f"application/json;version={self._api_version}"}
+        headers = {
+            "Accept": (
+                "application/json"
+                if self._auth_mode == "cloud"
+                else f"application/json;version={self._api_version}"
+            )
+        }
         if token:
-            headers["X-auth-access-token"] = token
+            if self._auth_mode == "cloud":
+                headers["Authorization"] = f"Bearer {token}"
+            else:
+                headers["X-auth-access-token"] = token
         try:
             async with asyncio.timeout(30):
                 async with self._session.request(
@@ -164,7 +183,11 @@ class FmcRoutesClient:
                     f"{self._base_url}{path}",
                     headers=headers,
                     params=params,
-                    auth=BasicAuth(self._username, self._password) if not token else None,
+                    auth=(
+                        BasicAuth(self._username, self._password)
+                        if not token and self._auth_mode == "on_prem"
+                        else None
+                    ),
                     ssl=self._verify_ssl,
                 ) as response:
                     response_headers = {k.lower(): v for k, v in response.headers.items()}
@@ -187,7 +210,29 @@ class FmcRoutesClient:
         except ClientError as err:
             raise FmcApiError(f"Could not connect to FMC: {err}") from err
 
+    async def _domain_uuid(self, token: str) -> str:
+        """Find the FMC Global domain, unless the user pinned another domain."""
+        if self._configured_domain_id:
+            return self._configured_domain_id
+        path = self._api_path("/api/fmc_platform/v1/info/domain")
+        payload, _ = await self._request("GET", path, token=token)
+        items = payload.get("items", [])
+        if not isinstance(items, list):
+            raise FmcApiError("FMC domain response is malformed")
+        domains = [item for item in items if isinstance(item, dict) and item.get("uuid")]
+        global_domains = [item for item in domains if str(item.get("name", "")).lower() == "global"]
+        selected = global_domains[0] if len(global_domains) == 1 else domains[0] if len(domains) == 1 else None
+        if selected is None:
+            raise FmcApiError(
+                "Could not select an FMC domain; enter its UUID in Backplane options"
+            )
+        return str(selected["uuid"])
+
     async def _token(self) -> tuple[str, str]:
+        if self._auth_mode == "cloud":
+            if not self._password:
+                raise FmcApiError("Enter the Security Cloud Control API token in Backplane options")
+            return self._password, await self._domain_uuid(self._password)
         _, headers = await self._request(
             "POST", "/api/fmc_platform/v1/auth/generatetoken"
         )
@@ -210,7 +255,9 @@ class FmcRoutesClient:
     ) -> str:
         if manual_id:
             return manual_id
-        path = f"/api/fmc_config/v1/domain/{quote(domain_uuid, safe='')}/devices/devicerecords"
+        path = self._api_path(
+            f"/api/fmc_config/v1/domain/{quote(domain_uuid, safe='')}/devices/devicerecords"
+        )
         payload, _ = await self._request(
             "GET", path, token=token, params={"offset": "0", "limit": "1000"}
         )
@@ -227,10 +274,19 @@ class FmcRoutesClient:
             raise FmcApiError("FMC device inventory omitted the firewall ID")
         return str(device_id)
 
-    async def get_routes(self, *, host: str, name: str, device_id: str = "") -> dict[str, Any]:
+    async def get_routes(
+        self,
+        *,
+        host: str,
+        name: str,
+        device_id: str = "",
+        domain_id: str = "",
+    ) -> dict[str, Any]:
+        if domain_id and not self._configured_domain_id:
+            self._configured_domain_id = domain_id
         token, domain_uuid = await self._token()
         ftd_id = await self._device_id(token, domain_uuid, host, name, device_id)
-        path = (
+        path = self._api_path(
             f"/api/fmc_config/v1/domain/{quote(domain_uuid, safe='')}/devices/"
             f"devicerecords/{quote(ftd_id, safe='')}/operational/commands"
         )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "backplane"
-VERSION = "0.10.29"
+VERSION = "0.10.30"
 
 CONF_COMMUNITY = "community"
 CONF_SCAN_INTERVAL = "scan_interval"
@@ -13,6 +13,8 @@ CONF_FMC_PASSWORD = "fmc_password"
 CONF_FMC_DEVICE_ID = "fmc_device_id"
 CONF_FMC_API_VERSION = "fmc_api_version"
 CONF_FMC_VERIFY_SSL = "fmc_verify_ssl"
+CONF_FMC_AUTH_MODE = "fmc_auth_mode"
+CONF_FMC_DOMAIN_ID = "fmc_domain_id"
 FMC_ROUTE_POLL_INTERVAL = 900
 CONF_PORT_FILTER = "port_filter"
 CONF_PORT_EVENTS = "port_events"

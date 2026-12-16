@@ -33,8 +33,10 @@ from .const import (
     CDP_CACHE_DEVICE_ADDRESS,
     CDP_CACHE_DEVICE_ADDRESS_TYPE,
     CONF_NEW_DEVICE_EVENTS,
+    CONF_FMC_AUTH_MODE,
     CONF_FMC_API_VERSION,
     CONF_FMC_DEVICE_ID,
+    CONF_FMC_DOMAIN_ID,
     CONF_FMC_HOST,
     CONF_FMC_PASSWORD,
     CONF_FMC_USERNAME,
@@ -1251,15 +1253,21 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _fmc_route_options(self) -> dict[str, Any] | None:
         options = self.config_entry.options
         host = (options.get(CONF_FMC_HOST) or "").strip().rstrip("/")
+        auth_mode = options.get(
+            CONF_FMC_AUTH_MODE,
+            "on_prem" if options.get(CONF_FMC_USERNAME) else "cloud",
+        )
         username = (options.get(CONF_FMC_USERNAME) or "").strip()
         password = options.get(CONF_FMC_PASSWORD) or ""
-        if not (host and username and password):
+        if not host or not password or (auth_mode == "on_prem" and not username):
             return None
         return {
             "host": host,
+            "auth_mode": auth_mode,
             "username": username,
             "password": password,
             "device_id": (options.get(CONF_FMC_DEVICE_ID) or "").strip(),
+            "domain_id": (options.get(CONF_FMC_DOMAIN_ID) or "").strip(),
             "api_version": options.get(CONF_FMC_API_VERSION, "7.4.1"),
             "verify_ssl": bool(options.get(CONF_FMC_VERIFY_SSL, True)),
         }
@@ -1284,6 +1292,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 base_url=settings["host"],
                 username=settings["username"],
                 password=settings["password"],
+                auth_mode=settings["auth_mode"],
+                domain_id=settings["domain_id"],
                 api_version=settings["api_version"],
                 verify_ssl=settings["verify_ssl"],
             )
@@ -1292,6 +1302,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     host=self.host,
                     name=self.static.name or self.config_entry.title,
                     device_id=settings["device_id"],
+                    domain_id=settings["domain_id"],
                 )
                 self._fmc_routing["last_polled"] = dt_util.now().isoformat()
             except FmcApiError as err:

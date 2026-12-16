@@ -73,19 +73,23 @@
           "port_events": "Fire port events (link up/down, speed change)",
           "new_device_events": "Fire an event when a new device appears on a port",
           "suggest_neighbours": "Suggest neighbour switches found via LLDP (only devices that answer SNMP)",
-          "fmc_host": "FMC URL (enable live FTD route tables)",
-          "fmc_username": "FMC API username",
-          "fmc_password": "FMC API password (leave blank to keep saved password)",
+          "fmc_auth_mode": "FMC type",
+          "fmc_host": "FMC API base URL (enable live FTD route tables)",
+          "fmc_username": "On-premises FMC API username",
+          "fmc_password": "FMC password or Security Cloud Control API token (leave blank to keep saved secret)",
           "fmc_device_id": "FMC device ID (optional; use if automatic matching fails)",
+          "fmc_domain_id": "FMC domain UUID (optional; use if automatic domain selection fails)",
           "fmc_api_version": "FMC API version",
           "fmc_verify_ssl": "Verify FMC TLS certificate"
         },
-        "description": "Auto mode hides bridges, Wi-Fi, VPN and VLAN sub-interfaces. Example filter for OpenWrt: ^(wan|lan\\d+)$ For FMC-managed FTD devices, enter the FMC URL and read-only API account here; Backplane queries `show route all` on demand and every 15 minutes.",
+        "description": "Auto mode hides bridges, Wi-Fi, VPN and VLAN sub-interfaces. Example filter for OpenWrt: ^(wan|lan\\d+)$ For Cloud Delivered FMC, select Cloud Delivered FMC, enter your regional API base URL and API token; for on-prem FMC, use its HTTPS URL and API username/password. Backplane queries `show route all` on demand and every 15 minutes.",
         "data_description": {
-          "fmc_host": "HTTPS URL or hostname for the FMC that manages this firewall.",
-          "fmc_username": "An FMC account with Devices > Device Management read permission.",
+          "fmc_auth_mode": "Select Cloud Delivered FMC for Security Cloud Control, or On-premises FMC for a locally hosted FMC server.",
+          "fmc_host": "For Cloud Delivered FMC, use the regional URL such as https://api.us.security.cisco.com/firewall. For on-prem FMC, use its HTTPS URL.",
+          "fmc_username": "On-premises FMC account with Devices > Device Management read permission. Not used for Cloud Delivered FMC.",
           "fmc_device_id": "Optional FMC UUID used when automatic matching by management address and device name is ambiguous.",
-          "fmc_api_version": "The FMC REST API version to request, for example 7.4.1.",
+          "fmc_domain_id": "Optional FMC domain UUID. Leave blank to select Global automatically.",
+          "fmc_api_version": "The on-prem FMC REST API version to request, for example 7.4.1. Cloud Delivered FMC ignores this field.",
           "fmc_verify_ssl": "Disable only when the FMC uses a certificate Home Assistant cannot validate."
         }
       }

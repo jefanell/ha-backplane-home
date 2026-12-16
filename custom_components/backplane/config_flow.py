@@ -23,8 +23,10 @@ from .const import (
     CONF_AUTH_PASSWORD,
     CONF_AUTH_PROTOCOL,
     CONF_COMMUNITY,
+    CONF_FMC_AUTH_MODE,
     CONF_FMC_API_VERSION,
     CONF_FMC_DEVICE_ID,
+    CONF_FMC_DOMAIN_ID,
     CONF_FMC_HOST,
     CONF_FMC_PASSWORD,
     CONF_FMC_USERNAME,
@@ -314,22 +316,28 @@ class BackplaneOptionsFlow(OptionsFlow):
                 if fmc_host:
                     if "://" not in fmc_host:
                         fmc_host = f"https://{fmc_host}"
+                    auth_mode = user_input.get(
+                        CONF_FMC_AUTH_MODE,
+                        "on_prem" if options.get(CONF_FMC_USERNAME) else "cloud",
+                    )
                     username = (user_input.get(CONF_FMC_USERNAME) or "").strip()
                     password = user_input.get(CONF_FMC_PASSWORD) or options.get(CONF_FMC_PASSWORD, "")
                     api_version = (user_input.get(CONF_FMC_API_VERSION) or "7.4.1").strip()
-                    if not username:
+                    if auth_mode == "on_prem" and not username:
                         errors[CONF_FMC_USERNAME] = "required"
                     if not password:
                         errors[CONF_FMC_PASSWORD] = "required"
-                    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", api_version):
+                    if auth_mode == "on_prem" and not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", api_version):
                         errors[CONF_FMC_API_VERSION] = "invalid_version"
                     if not errors:
                         options.update(
                             {
                                 CONF_FMC_HOST: fmc_host,
+                                CONF_FMC_AUTH_MODE: auth_mode,
                                 CONF_FMC_USERNAME: username,
                                 CONF_FMC_PASSWORD: password,
                                 CONF_FMC_DEVICE_ID: (user_input.get(CONF_FMC_DEVICE_ID) or "").strip(),
+                                CONF_FMC_DOMAIN_ID: (user_input.get(CONF_FMC_DOMAIN_ID) or "").strip(),
                                 CONF_FMC_API_VERSION: api_version,
                                 CONF_FMC_VERIFY_SSL: bool(user_input.get(CONF_FMC_VERIFY_SSL, True)),
                             }
@@ -337,9 +345,11 @@ class BackplaneOptionsFlow(OptionsFlow):
                 else:
                     for key in (
                         CONF_FMC_HOST,
+                        CONF_FMC_AUTH_MODE,
                         CONF_FMC_USERNAME,
                         CONF_FMC_PASSWORD,
                         CONF_FMC_DEVICE_ID,
+                        CONF_FMC_DOMAIN_ID,
                         CONF_FMC_API_VERSION,
                         CONF_FMC_VERIFY_SSL,
                     ):
@@ -369,10 +379,26 @@ class BackplaneOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_SUGGEST_NEIGHBOURS, default=options.get(CONF_SUGGEST_NEIGHBOURS, True)
                 ): bool,
+                vol.Optional(
+                    CONF_FMC_AUTH_MODE,
+                    default=options.get(
+                        CONF_FMC_AUTH_MODE,
+                        "on_prem" if options.get(CONF_FMC_USERNAME) else "cloud",
+                    ),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            {"value": "cloud", "label": "Cloud Delivered FMC / Security Cloud Control"},
+                            {"value": "on_prem", "label": "On-premises FMC"},
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
                 vol.Optional(CONF_FMC_HOST, default=options.get(CONF_FMC_HOST, "")): str,
                 vol.Optional(CONF_FMC_USERNAME, default=options.get(CONF_FMC_USERNAME, "")): str,
                 vol.Optional(CONF_FMC_PASSWORD): _PASSWORD,
                 vol.Optional(CONF_FMC_DEVICE_ID, default=options.get(CONF_FMC_DEVICE_ID, "")): str,
+                vol.Optional(CONF_FMC_DOMAIN_ID, default=options.get(CONF_FMC_DOMAIN_ID, "")): str,
                 vol.Optional(CONF_FMC_API_VERSION, default=options.get(CONF_FMC_API_VERSION, "7.4.1")): str,
                 vol.Optional(CONF_FMC_VERIFY_SSL, default=options.get(CONF_FMC_VERIFY_SSL, True)): bool,
             }
