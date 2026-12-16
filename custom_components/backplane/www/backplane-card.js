@@ -58,10 +58,13 @@ const clip = (text, max) => {
 const panelLabel = (p) =>
   p.bp_label || (/^wan/i.test(p.n) ? p.n.toUpperCase() : /^wan$/i.test(p.a || "") ? "WAN" : clip(shortPort(p.n), 9));
 // QSFP / SFP28 / SFP+ cages: flagged by the device, or obvious from name / speed
-const isCagePort = (p) =>
-  !!p.f ||
-  (/^(hu|fi|fo|tf|te)\s?\d/i.test(shortPort(p.n)) && !/base-?t/i.test(p.a || "")) ||
-  (p.spd || 0) >= 25000;
+const isCagePort = (p) => {
+  if (p.bp_cage != null) return !!p.bp_cage;
+  if (p.bp_copper) return false;
+  return !!p.f ||
+    (/^(hu|fi|fo|tf|te)\s?\d/i.test(shortPort(p.n)) && !/base-?t/i.test(p.a || "")) ||
+    (p.spd || 0) >= 25000;
+};
 
 const isOffline = (state) =>
   !state || state.state === "unavailable" || !!(state.attributes.conn && state.attributes.conn.online === false);
@@ -785,10 +788,11 @@ class BackplaneCard extends HTMLElement {
   }
 
   _physicalPorts(sys, ports) {
-    // The MX75 front panel is WAN1 (1GbE SFP), WAN2-3 (RJ45),
+    // The MX75's rear port panel is WAN1 (1GbE SFP), WAN2-3 (RJ45),
     // followed by ten dedicated LAN RJ45 ports (LAN1-10).
     if (isMx75(sys)) {
-      const front = ports.filter((p) => /^port(?:[1-9]|1[0-3])$/i.test(p.n));
+      const front = ports.filter((p) => /^port(?:[1-9]|1[0-3])$/i.test(p.n))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
       if (front.length) {
         const frontIds = new Set(front.map((p) => p.i));
         return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
@@ -799,11 +803,15 @@ class BackplaneCard extends HTMLElement {
     // IOS also exposes alternate-speed, stack, app-hosting and management
     // interfaces; those are measured but are not front-panel ports.
     if (/^c9300-1(?:\.|$)/i.test(sys.name || "")) {
-      const front = ports.filter((p) =>
-        /^Tw1\/0\/(?:[1-9]|[12]\d|3[0-6])$/.test(p.n) ||
-        /^Te1\/0\/(?:3[7-9]|4[0-8])$/.test(p.n) ||
-        /^Te1\/1\/[1-8]$/.test(p.n),
-      );
+      const copper = ports.filter((p) =>
+        /^(?:Tw|TwentyFiveGigE)1\/0\/(?:[1-9]|[12]\d|3[0-6])$/i.test(p.n) ||
+        /^(?:Te|TenGigabitEthernet)1\/0\/(?:3[7-9]|4[0-8])$/i.test(p.n),
+      ).map((p) => ({ ...p, bp_copper: true }));
+      const uplinks = ports.filter((p) => /^(?:Te|TenGigabitEthernet)1\/1\/[1-8]$/i.test(p.n));
+      const byPortNumber = (a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0);
+      copper.sort(byPortNumber);
+      uplinks.sort(byPortNumber);
+      const front = [...copper, ...uplinks];
       const frontIds = new Set(front.map((p) => p.i));
       return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
     }
@@ -812,35 +820,45 @@ class BackplaneCard extends HTMLElement {
     if (/ms390-48ux/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
       const copper = ports.filter((p) =>
         /^(?:Gi|GigabitEthernet|Te|TenGigabitEthernet|Tw|Twe|TwentyFiveGigE)1\/0\/(?:[1-9]|[1-3]\d|4[0-8])$/i.test(p.n),
-      );
-      const uplinks = ports.filter((p) => /^Te1\/1\/[1-8]$/i.test(p.n));
+      ).map((p) => ({ ...p, bp_copper: true }))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const uplinks = ports.filter((p) => /^(?:Te|TenGigabitEthernet)1\/1\/[1-8]$/i.test(p.n))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
       const front = [...copper, ...uplinks];
       if (copper.length >= 48) {
         const frontIds = new Set(front.map((p) => p.i));
         return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
       }
     }
-    // The C9200CX-12P/T-2X2G has 12 downlink jacks, two 1G copper
-    // uplinks, and two fixed 10G SFP+ cages (Te1/1/3-4).
+    // The C9200CX-12P/T-2X2G has a 12-port downlink bank, separate 1G
+    // copper uplinks, and two fixed 10G SFP+ cages. The 12T has a third
+    // copper PD uplink; preserve that distinct group if IOS reports it.
     if (/c9200cx-12[pt]-2x2g/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
       const access = ports.filter((p) =>
         /^(?:Gi|GigabitEthernet)1\/0\/(?:[1-9]|1[0-2])$/i.test(p.n),
-      );
-      const uplinks = ports.filter((p) =>
-        /^(?:Gi|GigabitEthernet)1\/1\/(?:[1-5])$/i.test(p.n) || /^Te1\/1\/[1-4]$/i.test(p.n),
-      );
-      const front = [...access, ...uplinks];
+      ).sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const copperUplinks = ports.filter((p) =>
+        /^(?:Gi|GigabitEthernet)1\/1\/(?:[1-5])$/i.test(p.n),
+      ).sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const fiberUplinks = ports.filter((p) => /^(?:Te|TenGigabitEthernet)1\/1\/[1-4]$/i.test(p.n))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const front = [...access, ...copperUplinks, ...fiberUplinks];
       if (access.length >= 12) {
         const frontIds = new Set(front.map((p) => p.i));
-        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+        return {
+          front,
+          groupBreaks: copperUplinks.length === 3 ? [12, 14] : [12],
+          other: ports.filter((p) => !frontIds.has(p.i) && p.up),
+        };
       }
     }
     // The WS-C3560CPD-8PT-S has eight PoE downlinks and two copper uplinks.
     if (/ws-c3560cpd-8pt-s/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
-      const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)(?:0\/[1-9]|0\/10|1\/0\/(?:[1-9]|10))$/i.test(p.n));
+      const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)(?:0\/[1-9]|0\/10|1\/0\/(?:[1-9]|10))$/i.test(p.n))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
       if (front.length >= 8) {
         const frontIds = new Set(front.map((p) => p.i));
-        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+        return { front, groupBreaks: [8], other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
       }
     }
     return { front: ports, other: [] };
@@ -864,8 +882,14 @@ class BackplaneCard extends HTMLElement {
     }
     // device describes its own front panel (bp-ports): one row in that order
     if (row) return { copper: eth, fiber: [] };
-    if (eth.some((p) => p.f)) {
-      return { copper: eth.filter((p) => !p.f), fiber: eth.filter((p) => p.f) };
+    const is9200cx12 = /c9200cx-12[pt]-2x2g/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`);
+    const is3560cpd = /ws-c3560cpd-8pt-s/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`);
+    const modelGroups = is9200cx12
+      ? { groupBreaks: eth.some((p) => /^(?:Gi|GigabitEthernet)1\/1\/5$/i.test(p.n)) ? [12, 14] : [12] }
+      : is3560cpd ? { groupBreaks: [8] }
+      : {};
+    if (eth.some(isCagePort)) {
+      return { copper: eth.filter((p) => !isCagePort(p)), fiber: eth.filter(isCagePort), ...modelGroups };
     }
     const cages = eth.filter(isCagePort);
     if (cages.length && item.sfp_ports == null && this._config.sfp_ports == null) {
@@ -875,12 +899,15 @@ class BackplaneCard extends HTMLElement {
     }
     let sfp = item.sfp_ports ?? this._config.sfp_ports;
     if (sfp == null && /ms390-48ux/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`)) sfp = 8;
-    if (sfp == null && /c9200cx-12[pt]-2x2g/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`)) sfp = 2;
+    if (sfp == null && is9200cx12) sfp = 2;
     if (sfp == null) sfp = eth.length === 28 || eth.length === 52 ? 4 : 0;
     sfp = Math.max(0, Math.min(sfp, eth.length));
     const copper = eth.slice(0, eth.length - sfp);
     const fiber = eth.slice(eth.length - sfp);
-    return { copper, fiber };
+    // Cisco's 9200CX faceplate has a 12-port downlink bank, then separate
+    // copper uplinks, then the SFP cages. Don't flow the copper uplinks into
+    // the last columns of the downlink grid.
+    return { copper, fiber, ...modelGroups };
   }
 
   _renderStacked(item, sys, eth, lagColor, selected, sensors, poe) {
@@ -935,6 +962,7 @@ class BackplaneCard extends HTMLElement {
     const row = sys.layout === "row";
     const portLayout = this._layout(item, eth, row, sys);
     let { copper, fiber } = portLayout;
+    let groupBreaks = portLayout.groupBreaks || [];
     const fiberFirst = !!portLayout.fiberFirst;
     const compact = part > 0;
     const fiberAll = fiber.length;
@@ -945,8 +973,10 @@ class BackplaneCard extends HTMLElement {
       if (part === 1) {
         copper = copper.slice(0, split);
         fiber = [];
+        groupBreaks = groupBreaks.filter((n) => n < copper.length);
       } else {
         copper = copper.slice(split);
+        groupBreaks = groupBreaks.map((n) => n - split).filter((n) => n > 0 && n < copper.length);
       }
     }
     const PW = 46;
@@ -958,9 +988,18 @@ class BackplaneCard extends HTMLElement {
     let TOP = 34;
     const ROW2 = TOP + PH + 24;
     const wanGap = single && copper.some(isWanPort) ? 16 : 0;
-    const cols = single ? copper.length : Math.ceil(copper.length / 2);
+    const bankStarts = [0, ...groupBreaks];
+    const bankEnds = [...groupBreaks, copper.length];
+    const bankColumnStarts = [];
+    let bankColumnCount = 0;
+    bankStarts.forEach((start, idx) => {
+      bankColumnStarts[idx] = bankColumnCount;
+      bankColumnCount += Math.ceil((bankEnds[idx] - start) / 2);
+    });
+    const cols = single ? copper.length : bankColumnCount;
     const groups = Math.max(1, Math.ceil(cols / GROUP));
-    const copperWidth = cols * PITCH + (groups - 1) * GROUP_GAP + wanGap;
+    const splitGap = 22;
+    const copperWidth = cols * PITCH + (groups - 1) * GROUP_GAP + (single ? 0 : groupBreaks.length * splitGap) + wanGap;
     const fiberCols = Math.ceil(fiber.length / 2);
     const fiberWidth = fiberCols * PITCH;
     const copperX = LEFT + (fiberFirst && fiber.length ? fiberWidth + 22 : 0);
@@ -1101,9 +1140,11 @@ class BackplaneCard extends HTMLElement {
     let pastWan = 0;
     copper.forEach((port, k) => {
       if (!single && /ws-c3560cpd-8pt-s/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`) && /(?:0\/9|1\/0\/9)$/i.test(port.n)) pastWan = wanGap;
-      const col = single ? k : Math.floor(k / 2);
-      const bottom = single ? false : k % 2 === 1;
-      const x = copperX + col * PITCH + Math.floor(col / GROUP) * GROUP_GAP + pastWan;
+      const bank = groupBreaks.filter((n) => k >= n).length;
+      const local = k - bankStarts[bank];
+      const col = single ? k : bankColumnStarts[bank] + Math.floor(local / 2);
+      const bottom = single ? false : local % 2 === 1;
+      const x = copperX + col * PITCH + Math.floor(col / GROUP) * GROUP_GAP + (single ? 0 : bank * splitGap) + pastWan;
       parts.push(place(port, x, bottom ? ROW2 : TOP, bottom, isCagePort(port)));
       if (single && (isMx75(sys) ? /^port3$/i.test(port.n) : isWanPort(port))) pastWan = wanGap;
     });
