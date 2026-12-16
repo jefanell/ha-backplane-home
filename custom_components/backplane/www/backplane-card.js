@@ -722,6 +722,8 @@ class BackplaneCard extends HTMLElement {
     if (this._config.front_panel_only) {
       const svg = firewall
         ? this._renderFirewallPanel(firewall, eth, item)
+        : isMx67w(sys, item)
+        ? this._renderMx67wPanel(eth, item)
         : isCisco2901(sys, item)
         ? this._renderCisco2901Panel(eth)
         : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
@@ -732,6 +734,8 @@ class BackplaneCard extends HTMLElement {
     const smallDevice = isMx75(sys) || isMx67w(sys, item) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = firewall
       ? this._renderFirewallPanel(firewall, eth, item)
+      : isMx67w(sys, item)
+      ? this._renderMx67wPanel(eth, item)
       : isCisco2901(sys, item)
       ? this._renderCisco2901Panel(eth)
       : this._narrow && !smallDevice
@@ -1016,6 +1020,44 @@ class BackplaneCard extends HTMLElement {
       <rect x="${LEFT - 8}" y="102" width="${W - LEFT - 20}" height="28" rx="4" fill="#141a1e" stroke="#333d43" opacity=".9"/>
       ${dataPorts.join("")}
       <text x="${W - 22}" y="145" text-anchor="end" fill="#849197" font-size="8">Cisco hardware layout · connector side</text>
+    </svg>`;
+  }
+
+  _renderMx67wPanel(ports, item = {}) {
+    // MX67W connector side: one separated Internet jack, then a bank of four
+    // LAN/WAN jacks, with antennas and the USB/power/reset hardware shown at
+    // the ends. Only Ethernet ports have network activity telemetry.
+    const W = 760;
+    const H = 154;
+    const byName = new Map(ports.map((p) => [p.n.toLowerCase(), p]));
+    const labels = ["WAN 1", "WAN/LAN 2", "LAN 3", "LAN 4", "LAN 5"];
+    const positions = [280, 370, 424, 478, 532];
+    const jacks = labels.map((label, i) => {
+      const port = byName.get(`port${i + 1}`);
+      const x = positions[i];
+      const blink = port?.up ? blinkDuration(Math.max(port.in || 0, port.out || 0)) : null;
+      const led = port?.up ? "#69f0ae" : "#59636a";
+      const title = port
+        ? `${label}: ${port.up ? "up" : "down"} · RX ${fmtRate(port.in || 0)} · TX ${fmtRate(port.out || 0)}`
+        : `${label}: no interface telemetry`;
+      return `<g>
+        <text x="${x + 22}" y="51" text-anchor="middle" fill="${i < 2 ? "#40c4ff" : "#d8e0e4"}" font-size="9.5" font-weight="600">${esc(label)}</text>
+        <rect x="${x}" y="58" width="44" height="37" rx="3" fill="#070b0e" stroke="#52616a"/>
+        <path d="M${x + 6} 64h32v23h-32z" fill="#090d0f" stroke="#65737a"/><path d="M${x + 12} 82h20v3h-20z" fill="#738188"/>
+        <circle cx="${x + 22}" cy="100" r="3.4" fill="${led}"${port?.up ? ` style="filter:drop-shadow(0 0 3px #69f0ae)${blink ? `;animation:bp-blink ${blink}s linear infinite` : ""}"` : ""}><title>${esc(title)}</title></circle>
+      </g>`;
+    }).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" width="${W}px" style="max-width:min(${W}px,100%);height:auto;display:block;margin:8px auto 0" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">
+      <defs><linearGradient id="bp-mx67w-chassis" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient></defs>
+      <rect x="2" y="18" width="${W - 4}" height="116" rx="12" fill="url(#bp-mx67w-chassis)" style="stroke:color-mix(in srgb, var(--_bp-a, #00bceb) 55%, transparent)" stroke-width="1.5"/>
+      <path d="M22 32v-19q0-7 7-7t7 7v19M724 32v-19q0-7 7-7t7 7v19" fill="none" stroke="#78858b" stroke-width="4" stroke-linecap="round"/>
+      <text x="28" y="67" style="fill:var(--_bp-a, #00bceb)" font-size="12" font-weight="700">MERAKI</text><text x="28" y="84" fill="#e0e0e0" font-size="10">MX67W</text>
+      <text x="28" y="105" fill="#9da8ad" font-size="8" letter-spacing="1">WIRELESS WAN</text>
+      <rect x="218" y="64" width="28" height="22" rx="2" fill="#070b0e" stroke="#65737a"/><text x="232" y="100" text-anchor="middle" fill="#aab5ba" font-size="8">USB</text>
+      ${jacks}
+      <circle cx="635" cy="75" r="8" fill="#070b0e" stroke="#77838a"/><circle cx="635" cy="75" r="3" fill="#2a353b"/><text x="635" y="98" text-anchor="middle" fill="#aab5ba" font-size="8">POWER</text>
+      <circle cx="675" cy="75" r="4" fill="#070b0e" stroke="#77838a"/><text x="675" y="98" text-anchor="middle" fill="#aab5ba" font-size="8">RESET</text>
+      <text x="${W - 24}" y="148" text-anchor="end" fill="#849197" font-size="8">Meraki MX67W · rear panel</text>
     </svg>`;
   }
 
