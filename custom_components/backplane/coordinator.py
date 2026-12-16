@@ -520,6 +520,22 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "kind": kind,
             }
 
+        # A few firewall agents publish a VTI in ifName but omit its row
+        # from ifType. Keep those as tunnel monitors too.
+        for suffix, raw_name in names.items():
+            if len(suffix) != 1:
+                continue
+            index = suffix[0]
+            name = _text(raw_name)
+            if index in info.vpn_tunnels or not re.match(
+                r"^(?:Tunnel|VTI)\d+(?:$|[/.])", name, re.IGNORECASE
+            ):
+                continue
+            info.vpn_tunnels[index] = {
+                "name": name,
+                "alias": _text(aliases.get(suffix)),
+            }
+
         await self._apply_port_script(info, names, aliases, types)
         # ENTITY-MIB hardware descriptions identify the chassis independently
         # of sysDescr, which often reports only the operating-system image.
