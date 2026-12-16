@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.24";
+const BP_VERSION = "0.10.25";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -723,7 +723,7 @@ class BackplaneCard extends HTMLElement {
       const svg = firewall
         ? this._renderFirewallPanel(firewall, eth, item, selected)
         : isMx67w(sys, item)
-        ? this._renderMx67wPanel(eth, item)
+        ? this._renderMx67wPanel(eth, item, selected)
         : isCisco2901(sys, item)
         ? this._renderCisco2901Panel(eth)
         : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
@@ -742,7 +742,7 @@ class BackplaneCard extends HTMLElement {
     const svg = firewall
       ? this._renderFirewallPanel(firewall, eth, item, selected)
       : isMx67w(sys, item)
-      ? this._renderMx67wPanel(eth, item)
+      ? this._renderMx67wPanel(eth, item, selected)
       : isCisco2901(sys, item)
       ? this._renderCisco2901Panel(eth)
       : this._narrow && !smallDevice
@@ -999,14 +999,14 @@ class BackplaneCard extends HTMLElement {
       const isSelected = selected === portIndex;
       const link = `<rect x="${x + 4}" y="53.5" width="9" height="3.2" rx="1" fill="${linkColor}"${p?.up ? ` style="filter:drop-shadow(0 0 3px ${linkColor})"` : ""}/>`;
       const activity = `<rect class="act ${blink ? "on" : ""}" x="${x + JACK_W - 13}" y="53.5" width="9" height="3.2" rx="1" fill="${activityColor}" ${blink ? `style="--d:${blink}s"` : ""}/>`;
-      const disabledX = p && !p.adm ? `<path d="M${x + 12} 62l22 20m0-20L${x + 12} 82" stroke="#ff5252" stroke-width="1.6"/>` : "";
+      const disabledX = p && !p.adm ? `<path d="M${x + 14} 61 L${x + JACK_W - 14} 83 M${x + JACK_W - 14} 61 L${x + 14} 83" stroke="#ff5252" stroke-width="2"/>` : "";
       return `<g class="port ${isSelected ? "sel" : ""}" ${portIndex != null ? `data-port="${portIndex}" data-entity="${esc(item.entity)}"` : ""}>
         <title>${esc(title)}</title>
         <text x="${x + JACK_W / 2}" y="42" text-anchor="middle" fill="#d8e0e4" font-size="10" font-weight="600">${esc(label)}</text>
-        <rect class="body" x="${x}" y="51" width="${JACK_W}" height="39" rx="3" fill="#070b0e" stroke="${p?.up ? speedColor(p.spd) : "#444"}" stroke-width="1.4"${p?.up ? ` style="filter:drop-shadow(0 0 2px ${speedColor(p.spd)}66)"` : ""}/>
+        <rect class="body" x="${x}" y="51" width="${JACK_W}" height="36" rx="4" fill="#141414" stroke="${p?.up ? speedColor(p.spd) : "#444"}" stroke-width="1.4"${p?.up ? ` style="filter:drop-shadow(0 0 2px ${speedColor(p.spd)}66)"` : ""}/>
         ${fiber
-          ? `<rect x="${x + 8}" y="59" width="30" height="20" rx="2" fill="#020405" stroke="#72818a"/><path d="M${x + 11} 63h24v12h-24z" fill="#17242b"/>`
-          : `<path d="M${x + 6} 57h34v27H${x + 6}z" fill="#090d0f" stroke="#65737a"/><path d="M${x + 12} 77h22v4H${x + 12}z" fill="#738188"/>`}
+          ? `<rect x="${x + 7}" y="58" width="${JACK_W - 14}" height="20" rx="2" fill="url(#bp-fw-jack)" stroke="#333"/><rect x="${x + 12}" y="63" width="${JACK_W - 24}" height="10" rx="1" fill="#000"/>`
+          : `<path d="M${x + 8} 58 H${x + JACK_W - 8} V${51 + 36 - 13} H${x + JACK_W - 15} V${51 + 36 - 8} H${x + 15} V${51 + 36 - 13} H${x + 8} Z" fill="url(#bp-fw-jack)" stroke="#2c2c2c"/><path d="M${x + 13} 60 h${JACK_W - 26}" stroke="#7a6a20" stroke-width="2" stroke-dasharray="2 2" opacity="${p?.up ? 0.9 : 0.35}"/>`}
         ${link}${activity}${disabledX}
       </g>`;
     };
@@ -1025,7 +1025,7 @@ class BackplaneCard extends HTMLElement {
     x += 8;
     dataPorts.push(portSlot("MGMT", x, false, management, -200));
     return `<svg viewBox="0 0 ${W} ${H}" width="${W}px" style="max-width:min(${W}px,100%);height:auto;display:block;margin:8px auto 0" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">
-      <defs><linearGradient id="bp-fw-chassis" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient></defs>
+      <defs><linearGradient id="bp-fw-chassis" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient><linearGradient id="bp-fw-jack" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#050505"/><stop offset="1" stop-color="#1a1a1a"/></linearGradient></defs>
       <rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="10" fill="url(#bp-fw-chassis)" style="stroke:color-mix(in srgb, var(--_bp-a, #00bceb) 55%, transparent)" stroke-width="1.5"/>
       <circle cx="12" cy="35" r="3.2" fill="#000" stroke="#555"/><circle cx="12" cy="119" r="3.2" fill="#000" stroke="#555"/>
       <circle cx="${W - 12}" cy="35" r="3.2" fill="#000" stroke="#555"/><circle cx="${W - 12}" cy="119" r="3.2" fill="#000" stroke="#555"/>
@@ -1046,7 +1046,7 @@ class BackplaneCard extends HTMLElement {
     return `<div class="box" style="flex-basis:100%"><h4>${esc(profile.model)} · ${esc(label)}<span class="close" data-close="1" data-entity="${esc(item.entity)}">close &times;</span></h4><div class="muted">No SNMP interface row is available for this physical jack, so link state and traffic counters cannot be reported.</div></div>`;
   }
 
-  _renderMx67wPanel(ports, item = {}) {
+  _renderMx67wPanel(ports, item = {}, selected = null) {
     // MX67W connector side: one separated Internet jack, then a bank of four
     // LAN/WAN jacks, with antennas and the USB/power/reset hardware shown at
     // the ends. Only Ethernet ports have network activity telemetry.
@@ -1055,23 +1055,31 @@ class BackplaneCard extends HTMLElement {
     const byName = new Map(ports.map((p) => [p.n.toLowerCase(), p]));
     const labels = ["WAN 1", "WAN/LAN 2", "LAN 3", "LAN 4", "LAN 5"];
     const positions = [280, 370, 424, 478, 532];
+    const JACK_W = 46;
+    const JACK_H = 36;
     const jacks = labels.map((label, i) => {
       const port = byName.get(`port${i + 1}`);
       const x = positions[i];
       const blink = port?.up ? blinkDuration(Math.max(port.in || 0, port.out || 0)) : null;
-      const led = port?.up ? "#69f0ae" : "#59636a";
-      const title = port
-        ? `${label}: ${port.up ? "up" : "down"} · RX ${fmtRate(port.in || 0)} · TX ${fmtRate(port.out || 0)}`
-        : `${label}: no interface telemetry`;
-      return `<g>
-        <text x="${x + 22}" y="51" text-anchor="middle" fill="${i < 2 ? "#40c4ff" : "#d8e0e4"}" font-size="9.5" font-weight="600">${esc(label)}</text>
-        <rect x="${x}" y="58" width="44" height="37" rx="3" fill="#070b0e" stroke="#52616a"/>
-        <path d="M${x + 6} 64h32v23h-32z" fill="#090d0f" stroke="#65737a"/><path d="M${x + 12} 82h20v3h-20z" fill="#738188"/>
-        <circle cx="${x + 22}" cy="100" r="3.4" fill="${led}"${port?.up ? ` style="filter:drop-shadow(0 0 3px #69f0ae)${blink ? `;animation:bp-blink ${blink}s linear infinite` : ""}"` : ""}><title>${esc(title)}</title></circle>
+      const linkColor = port?.up ? speedColor(port.spd) : "#262626";
+      const activityColor = port?.up ? "#76ff03" : "#262626";
+      const status = port ? (port.up ? speedLabel(port.spd) : port.adm ? "no link" : "disabled") : "link telemetry unavailable";
+      const title = [`Port ${port?.n || label}${port?.a ? ` (${port.a})` : ""}`, status, port?.up ? `in ${fmtRate(port.in)} / out ${fmtRate(port.out)}` : ""].filter(Boolean).join("\n");
+      const isSelected = port && selected === port.i;
+      const disabledX = port && !port.adm ? `<path d="M${x + 14} 68 L${x + JACK_W - 14} 90 M${x + JACK_W - 14} 68 L${x + 14} 90" stroke="#ff5252" stroke-width="2"/>` : "";
+      return `<g class="port ${isSelected ? "sel" : ""}" ${port ? `data-port="${port.i}" data-entity="${esc(item.entity)}"` : ""}>
+        <title>${esc(title)}</title>
+        <text x="${x + JACK_W / 2}" y="51" text-anchor="middle" fill="${i < 2 ? "#40c4ff" : "#d8e0e4"}" font-size="10" font-weight="600">${esc(label)}</text>
+        <rect class="body" x="${x}" y="58" width="${JACK_W}" height="${JACK_H}" rx="4" fill="#141414" stroke="${port?.up ? speedColor(port.spd) : "#444"}" stroke-width="1.4"${port?.up ? ` style="filter:drop-shadow(0 0 2px ${speedColor(port.spd)}66)"` : ""}/>
+        <path d="M${x + 8} 65 H${x + JACK_W - 8} V${58 + JACK_H - 13} H${x + JACK_W - 15} V${58 + JACK_H - 8} H${x + 15} V${58 + JACK_H - 13} H${x + 8} Z" fill="url(#bp-mx67w-jack)" stroke="#2c2c2c"/>
+        <path d="M${x + 13} 67 h${JACK_W - 26}" stroke="#7a6a20" stroke-width="2" stroke-dasharray="2 2" opacity="${port?.up ? 0.9 : 0.35}"/>
+        <rect x="${x + 4}" y="60.5" width="9" height="3.2" rx="1" fill="${linkColor}"${port?.up ? ` style="filter:drop-shadow(0 0 3px ${linkColor})"` : ""}/>
+        <rect class="act ${blink ? "on" : ""}" x="${x + JACK_W - 13}" y="60.5" width="9" height="3.2" rx="1" fill="${activityColor}" ${blink ? `style="--d:${blink}s"` : ""}/>
+        ${disabledX}
       </g>`;
     }).join("");
     return `<svg viewBox="0 0 ${W} ${H}" width="${W}px" style="max-width:min(${W}px,100%);height:auto;display:block;margin:8px auto 0" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">
-      <defs><linearGradient id="bp-mx67w-chassis" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient></defs>
+      <defs><linearGradient id="bp-mx67w-chassis" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient><linearGradient id="bp-mx67w-jack" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#050505"/><stop offset="1" stop-color="#1a1a1a"/></linearGradient></defs>
       <rect x="2" y="18" width="${W - 4}" height="116" rx="12" fill="url(#bp-mx67w-chassis)" style="stroke:color-mix(in srgb, var(--_bp-a, #00bceb) 55%, transparent)" stroke-width="1.5"/>
       <path d="M22 32v-19q0-7 7-7t7 7v19M724 32v-19q0-7 7-7t7 7v19" fill="none" stroke="#78858b" stroke-width="4" stroke-linecap="round"/>
       <text x="28" y="67" style="fill:var(--_bp-a, #00bceb)" font-size="12" font-weight="700">MERAKI</text><text x="28" y="84" fill="#e0e0e0" font-size="10">MX67W</text>
