@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.23";
+const BP_VERSION = "0.10.24";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -1907,6 +1907,43 @@ class BackplaneRouteCard extends HTMLElement {
       .badges{display:flex;flex-wrap:wrap;gap:6px}.badge{border:1px solid var(--divider-color);border-radius:999px;padding:4px 9px;font-size:var(--ha-font-size-s,12px)}.badge b{margin-left:4px}
       </style>${heading}${body}</ha-card>`;
   }
+}
+
+class BackplaneFlowCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+  }
+
+  setConfig(config) { this._config = config || {}; }
+  set hass(hass) { this._hass = hass; this._render(); }
+  getCardSize() { return 2; }
+
+  _render() {
+    if (!this._hass) return;
+    const state = this._hass.states?.[this._config.entity];
+    const attrs = state?.attributes || {};
+    const title = this._config.title || attrs.system?.name || attrs.friendly_name || this._config.entity || "Device";
+    this.shadowRoot.innerHTML = `<ha-card><style>
+      ha-card{padding:16px}h2{margin:0 0 10px;font-size:var(--ha-font-size-l,20px)}
+      p{margin:0;color:var(--secondary-text-color);font-size:var(--ha-font-size-s,12px);line-height:1.5}
+      .period{font-weight:600;color:var(--primary-text-color);margin-bottom:6px}
+      </style><h2>Top traffic flows · ${esc(title)}</h2>
+      <p class="period">Top 5 conversations over the last 5 minutes</p>
+      <p>Per-conversation flow records are not available from this device's current SNMP data. SNMP polling provides interface counters, not source/destination conversation rates. Populate this card by exporting NetFlow/IPFIX to a collector and connecting that flow data to Home Assistant.</p></ha-card>`;
+  }
+}
+
+if (!customElements.get("backplane-flow-card")) {
+  customElements.define("backplane-flow-card", BackplaneFlowCard);
+}
+window.customCards = window.customCards || [];
+if (!window.customCards.some((card) => card.type === "backplane-flow-card")) {
+  window.customCards.push({
+    type: "backplane-flow-card",
+    name: "Backplane Top Traffic Flows",
+    description: "Explains flow visibility and NetFlow/IPFIX requirements for one device.",
+  });
 }
 
 if (!customElements.get("backplane-route-card")) {
