@@ -2231,6 +2231,7 @@ function buildMapGraph(hass, config, manualLinks = []) {
       totals: a.totals || {},
       ports,
       routing: a.routing || {},
+      switch: /\b(?:catalyst|switch|ms\d{2,3}|(?:ws-)?c\d{3,4})\b/i.test(`${sys.model || ""} ${sys.descr || ""}`),
       internetSide: item.internet_side === true || (Array.isArray(config.internet_peers) && config.internet_peers.includes(item.entity)),
       router: ports.some((p) => p.k === "eth" && isWanPort(p)) || /router|openwrt/i.test(`${sys.model} ${sys.descr}`),
     });
@@ -2367,7 +2368,7 @@ function buildMapGraph(hass, config, manualLinks = []) {
     for (const route of connected) {
       for (const peer of deviceNodes) {
         const peerAddresses = deviceAddresses.get(peer.id) || new Set([peer.host]);
-        if (peer.id !== source.id && [...peerAddresses].some((address) => inIpv4Cidr(address, route.prefix))) {
+        if (peer.id !== source.id && peer.switch && [...peerAddresses].some((address) => inIpv4Cidr(address, route.prefix))) {
           routedEdge(source.id, peer.id, `${route.prefix} · connected`);
         }
       }
