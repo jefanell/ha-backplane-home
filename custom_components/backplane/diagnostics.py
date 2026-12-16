@@ -31,6 +31,7 @@ async def async_get_config_entry_diagnostics(
             "descr": static.descr,
             "is_hp": static.is_hp,
             "ports": {str(k): v for k, v in static.ports.items()},
+            "vpn_tunnels": {str(k): v for k, v in static.vpn_tunnels.items()},
             "lag_members": {str(k): v for k, v in static.lag_members.items()},
             "has_poe": static.has_poe,
             "has_hp_poe_power": static.has_hp_poe_power,

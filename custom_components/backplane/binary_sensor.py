@@ -38,6 +38,21 @@ async def async_setup_entry(
     ]
     async_add_entities(entities)
 
+    known_tunnels: set[int] = set()
+
+    def add_vpn_tunnel_sensors() -> None:
+        tunnels = (coordinator.data or {}).get("vpn_tunnels", [])
+        new_tunnels = [tunnel for tunnel in tunnels if tunnel["i"] not in known_tunnels]
+        if not new_tunnels:
+            return
+        known_tunnels.update(tunnel["i"] for tunnel in new_tunnels)
+        async_add_entities(
+            [BackplaneVpnTunnelSensor(coordinator, tunnel["i"], tunnel["n"]) for tunnel in new_tunnels]
+        )
+
+    add_vpn_tunnel_sensors()
+    entry.async_on_unload(coordinator.async_add_listener(add_vpn_tunnel_sensors))
+
 
 def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, tz=UTC).isoformat() if ts else None
@@ -164,3 +179,43 @@ class BackplanePortLinkSensor(BackplaneEntity, BinarySensorEntity):
         if port.get("mac"):
             attrs["devices"] = [m.get("n") or m["m"] for m in port["mac"]]
         return attrs
+
+
+class BackplaneVpnTunnelSensor(BackplaneEntity, BinarySensorEntity):
+    """IF-MIB operational status for a route-based VPN tunnel interface."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_translation_key = "vpn_tunnel"
+
+    def __init__(self, coordinator: BackplaneCoordinator, index: int, name: str) -> None:
+        super().__init__(coordinator, f"vpn_tunnel_{index}")
+        self._index = index
+        self._interface_name = name
+        self._attr_translation_placeholders = {"interface": name}
+
+    def _tunnel(self) -> dict | None:
+        for tunnel in (self.coordinator.data or {}).get("vpn_tunnels", []):
+            if tunnel["i"] == self._index:
+                return tunnel
+        return None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._tunnel() is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        tunnel = self._tunnel()
+        return None if tunnel is None else tunnel["up"]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        tunnel = self._tunnel()
+        if tunnel is None:
+            return {"if_index": self._index, "interface": self._interface_name}
+        return {
+            "if_index": self._index,
+            "interface": tunnel["n"],
+            "if_oper_status": tunnel["oper"],
+            "description": tunnel["a"] or None,
+        }

@@ -61,6 +61,7 @@ IF_ALIAS = (1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 18)
 IF_STACK_STATUS = (1, 3, 6, 1, 2, 1, 31, 1, 2, 1, 3)
 
 IFTYPE_ETHERNET = {6, 62, 69, 117}
+IFTYPE_TUNNEL = 131
 
 # Linux/OpenWrt report bridges, Wi-Fi, VPN and VLAN sub-interfaces as ethernet.
 # These are never front-panel ports (auto mode).

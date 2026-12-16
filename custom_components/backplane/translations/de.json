@@ -144,6 +144,9 @@
       },
       "port_link": {
         "name": "Port {port} link"
+      },
+      "vpn_tunnel": {
+        "name": "VPN-Tunnel {interface} Status"
       }
     },
     "button": {

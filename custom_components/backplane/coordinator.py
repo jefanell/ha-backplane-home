@@ -86,6 +86,7 @@ from .const import (
     IF_TYPE,
     IFTYPE_ETHERNET,
     IFTYPE_LAG,
+    IFTYPE_TUNNEL,
     HP_XCVR_RX_POWER,
     HP_XCVR_TEMP,
     HP_XCVR_TX_POWER,
@@ -229,6 +230,7 @@ class StaticInfo:
     location: str = ""
     is_hp: bool = False
     ports: dict[int, dict[str, Any]] = field(default_factory=dict)
+    vpn_tunnels: dict[int, dict[str, str]] = field(default_factory=dict)
     lag_members: dict[int, list[int]] = field(default_factory=dict)
     neighbors: dict[int, dict[str, str]] = field(default_factory=dict)
     transceivers: dict[int, str] = field(default_factory=dict)
@@ -487,6 +489,12 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for suffix, if_type in sorted(types.items()):
             index = suffix[0]
             name = _text(names.get(suffix)) or str(index)
+            if if_type == IFTYPE_TUNNEL:
+                info.vpn_tunnels[index] = {
+                    "name": name,
+                    "alias": _text(aliases.get(suffix)),
+                }
+                continue
             if if_type == IFTYPE_LAG or (_LAG_NAME.match(name) and if_type != 24):
                 kind = "lag"
             elif if_type in IFTYPE_ETHERNET:
@@ -989,6 +997,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 IF_OUT_ERRORS + (index,),
                 IF_LAST_CHANGE + (index,),
             ]
+        for index in info.vpn_tunnels:
+            oids.append(IF_OPER_STATUS + (index,))
         eth = [i for i in indexes if info.ports[i]["kind"] == "eth" and i not in info.ext_virtual]
         if info.has_dot3:
             for i in eth:
@@ -1259,6 +1269,21 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "vlans": {str(k): v for k, v in sorted(info.vlans.items())},
             },
             "ports": ports,
+            "vpn_tunnels": [
+                {
+                    "i": index,
+                    "n": meta["name"],
+                    "a": meta["alias"],
+                    "oper": values.get(IF_OPER_STATUS + (index,)),
+                    "up": (
+                        None
+                        if values.get(IF_OPER_STATUS + (index,)) is None
+                        or values.get(IF_OPER_STATUS + (index,)) == 4
+                        else values.get(IF_OPER_STATUS + (index,)) == 1
+                    ),
+                }
+                for index, meta in sorted(info.vpn_tunnels.items())
+            ],
             "poe": poe,
             "stp": stp,
             "sensors": sensors,

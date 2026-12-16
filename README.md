@@ -63,6 +63,7 @@
 - **Port details** - tap a port: speed, in/out, utilisation, errors, VLAN, PoE, trunk, neighbour
 - **VLAN view** - one tap colours every port by its VLAN (PVID), tagged VLANs appear as dots, the legend shows the VLAN names (Q-BRIDGE-MIB, trunk members inherit the VLANs of their trunk)
 - **Reachability** - a connectivity entity per device with last contact and the outages of the last 24 h. Backplane checks the uptime when a device answers again: if it kept running, the gap is counted as a network path drop (VPN, WAN, routing) and not as an outage of the device. When a device stops answering the card shows a clear OFFLINE panel over the last known state and the health report lists every outage
+- **VPN tunnel status** - one connectivity entity for each IF-MIB tunnel interface (including route-based VTI interfaces), polled through `ifOperStatus`; these are separate from physical switch ports
 - **New device alerts** - `backplane_new_device` fires when an unknown MAC address shows up on an edge port (port, MAC, vendor, IP, Home Assistant name); uplinks and trunks are ignored, known addresses survive restarts, can be switched off in the options
 - **Phone friendly** - one chassis with stacked port banks on narrow screens
 - **Vendor badges** - 30+ vendors detected automatically, own logos per device possible
@@ -184,6 +185,7 @@ Options: polling interval (default 30 s, 10-600 s), port events on/off, new devi
 | `binary_sensor.<switch>_health_problem` | On when there is a warning or critical finding |
 | `binary_sensor.<switch>_power_supply` / `_fan` | Hardware problem (HP/Aruba) |
 | `binary_sensor.<switch>_port_<n>_link` | Link state per port with speed, traffic, devices (disabled by default) |
+| `binary_sensor.<device>_vpn_tunnel_<ifindex>` | Up/down status of an IF-MIB tunnel interface via `ifOperStatus` |
 | `sensor.<switch>_port_<n>_sfp_temperature` / `_sfp_transmit_power` / `_sfp_receive_power` | Transceiver temperature (°C) and optical levels (dBm), only for ports with an SFP (HP/Aruba ProVision and MikroTik RouterOS) |
 | `sensor.<switch>_volume_today_in` / `_out` | Data volume today in GB (all physical ports, resets at midnight) |
 | `sensor.<switch>_port_<n>_receive` / `_transmit` | Traffic per port in Mbit/s (disabled by default) |
