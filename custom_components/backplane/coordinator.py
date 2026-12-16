@@ -84,6 +84,11 @@ from .const import (
     IF_OUT_ERRORS,
     IF_STACK_STATUS,
     IF_TYPE,
+    IP_CIDR_ROUTE_PROTO,
+    IP_CIDR_ROUTE_TYPE,
+    INET_CIDR_ROUTE_NUMBER,
+    INET_CIDR_ROUTE_PROTO,
+    INET_CIDR_ROUTE_TYPE,
     IFTYPE_ETHERNET,
     IFTYPE_LAG,
     IFTYPE_TUNNEL,
@@ -184,6 +189,38 @@ _LAG_NAME = re.compile(r"^(trk|dyn|po|port-channel|lag|bond|ae)\d+", re.IGNORECA
 _VPN_TUNNEL_NAME = re.compile(
     r"(?:^|[^a-z0-9])(?:vti|tunnel)\d*(?=$|[^a-z0-9])", re.IGNORECASE
 )
+_LOOPBACK_NAME = re.compile(r"^(?:loopback|lo)\d+$", re.IGNORECASE)
+_FTD_PHYSICAL_PORT_NAME = re.compile(r"^Ethernet1/\d+$", re.IGNORECASE)
+_ROUTE_PROTOCOLS = {
+    1: "Other",
+    2: "Local/connected",
+    3: "Static",
+    4: "ICMP",
+    5: "EGP",
+    6: "GGP",
+    7: "HELLO",
+    8: "RIP",
+    9: "IS-IS",
+    10: "ES-IS",
+    11: "Cisco IGRP",
+    12: "BBN SPF IGP",
+    13: "OSPF",
+    14: "BGP",
+    15: "IDPR",
+    16: "EIGRP",
+    17: "DVMRP",
+    42: "RPL",
+}
+
+
+def _route_counts(*tables: dict[Oid, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for table in tables:
+        for value in table.values():
+            if isinstance(value, int) and not isinstance(value, bool):
+                name = _ROUTE_PROTOCOLS.get(value, f"Other ({value})")
+                counts[name] = counts.get(name, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _text(value: Any) -> str:
@@ -234,6 +271,8 @@ class StaticInfo:
     is_hp: bool = False
     ports: dict[int, dict[str, Any]] = field(default_factory=dict)
     vpn_tunnels: dict[int, dict[str, str]] = field(default_factory=dict)
+    loopbacks: dict[int, dict[str, str]] = field(default_factory=dict)
+    routing: dict[str, Any] = field(default_factory=dict)
     lag_members: dict[int, list[int]] = field(default_factory=dict)
     neighbors: dict[int, dict[str, str]] = field(default_factory=dict)
     transceivers: dict[int, str] = field(default_factory=dict)
@@ -487,11 +526,51 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         names = await client.walk(IF_NAME)
         aliases = await client.walk(IF_ALIAS)
 
+        # Routing tables are supported unevenly across platforms. Prefer the
+        # IP-FORWARD-MIB IPv4 table and the IP-MIB inetCidrRouteTable, with the
+        # inetCidrRouteNumber scalar as a total-count fallback (Firepower
+        # exposes the scalar even when it does not expose the table).
+        try:
+            route_proto_v4 = await client.walk(IP_CIDR_ROUTE_PROTO, max_repetitions=16, max_results=5000)
+            route_proto_inet = await client.walk(INET_CIDR_ROUTE_PROTO, max_repetitions=16, max_results=5000)
+            route_types_v4 = await client.walk(IP_CIDR_ROUTE_TYPE, max_repetitions=16, max_results=5000)
+            route_types_inet = await client.walk(INET_CIDR_ROUTE_TYPE, max_repetitions=16, max_results=5000)
+            route_total_values = await client.get([INET_CIDR_ROUTE_NUMBER])
+            route_total = route_total_values.get(INET_CIDR_ROUTE_NUMBER)
+            protocol_counts = _route_counts(route_proto_v4, route_proto_inet)
+            type_codes = {1: "Other", 2: "Reject", 3: "Local", 4: "Remote"}
+            type_counts: dict[str, int] = {}
+            for table in (route_types_v4, route_types_inet):
+                for value in table.values():
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        name = type_codes.get(value, f"Other ({value})")
+                        type_counts[name] = type_counts.get(name, 0) + 1
+            total = route_total if isinstance(route_total, int) and not isinstance(route_total, bool) else None
+            if total is None and (route_proto_v4 or route_proto_inet):
+                total = len(route_proto_v4) + len(route_proto_inet)
+            info.routing = {
+                "supported": total is not None or bool(protocol_counts),
+                "total": total,
+                "by_protocol": protocol_counts,
+                "by_type": dict(sorted(type_counts.items())),
+                "protocol_breakdown": bool(protocol_counts),
+                "type_breakdown": bool(type_counts),
+            }
+        except (SnmpError, OSError) as err:
+            _LOGGER.debug("Route tables unavailable on %s: %s", self.host, err)
+            info.routing = {"supported": False, "total": None, "by_protocol": {}, "by_type": {}}
+
         all_names = {_text(v) for v in names.values()}
         has_switch_ports = any(re.match(r"^(lan\d+|wan\d*)$", n) for n in all_names)
         for suffix, if_type in sorted(types.items()):
             index = suffix[0]
             name = _text(names.get(suffix)) or str(index)
+            if if_type == 24 and _LOOPBACK_NAME.match(name):
+                info.loopbacks[index] = {
+                    "name": name,
+                    "alias": _text(aliases.get(suffix)),
+                }
+                continue
             # Standard VTI interfaces use ifType=tunnel(131), while some
             # firewall agents expose only the interface name reliably.
             if if_type == IFTYPE_TUNNEL or _VPN_TUNNEL_NAME.search(name):
@@ -502,7 +581,16 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             if if_type == IFTYPE_LAG or (_LAG_NAME.match(name) and if_type != 24):
                 kind = "lag"
-            elif if_type in IFTYPE_ETHERNET:
+            elif if_type in IFTYPE_ETHERNET or (
+                if_type == 53
+                and (
+                    _FTD_PHYSICAL_PORT_NAME.fullmatch(name)
+                    or (
+                        re.search(r"firepower|secure firewall", f"{info.model} {info.descr}", re.IGNORECASE)
+                        and re.fullmatch(r"(?:outside|inside)\d*", name, re.IGNORECASE)
+                    )
+                )
+            ):
                 kind = "eth"
             else:
                 continue
@@ -528,6 +616,11 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             index = suffix[0]
             name = _text(raw_name)
+            if index not in info.loopbacks and _LOOPBACK_NAME.match(name):
+                info.loopbacks[index] = {
+                    "name": name,
+                    "alias": _text(aliases.get(suffix)),
+                }
             if index in info.vpn_tunnels or not _VPN_TUNNEL_NAME.search(name):
                 continue
             info.vpn_tunnels[index] = {
@@ -1017,7 +1110,23 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 IF_LAST_CHANGE + (index,),
             ]
         for index in info.vpn_tunnels:
-            oids.append(IF_OPER_STATUS + (index,))
+            oids += [
+                IF_OPER_STATUS + (index,),
+                IF_HIGH_SPEED + (index,),
+                IF_HC_IN_OCTETS + (index,),
+                IF_HC_OUT_OCTETS + (index,),
+                IF_IN_ERRORS + (index,),
+                IF_OUT_ERRORS + (index,),
+            ]
+        for index in info.loopbacks:
+            oids += [
+                IF_OPER_STATUS + (index,),
+                IF_HIGH_SPEED + (index,),
+                IF_HC_IN_OCTETS + (index,),
+                IF_HC_OUT_OCTETS + (index,),
+                IF_IN_ERRORS + (index,),
+                IF_OUT_ERRORS + (index,),
+            ]
         eth = [i for i in indexes if info.ports[i]["kind"] == "eth" and i not in info.ext_virtual]
         if info.has_dot3:
             for i in eth:
@@ -1065,6 +1174,30 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("MikroTik optical readings not readable on %s: %s", self.host, err)
 
         now = time.time()
+        logical_rates: dict[int, dict[str, int]] = {}
+        logical_indexes = set(info.vpn_tunnels) | set(info.loopbacks)
+        for index in logical_indexes:
+            hc_in = values.get(IF_HC_IN_OCTETS + (index,))
+            hc_out = values.get(IF_HC_OUT_OCTETS + (index,))
+            rate_in = rate_out = 0
+            if isinstance(hc_in, int) and isinstance(hc_out, int):
+                previous = self._counters.get(index)
+                if previous is not None:
+                    elapsed = now - previous[0]
+                    d_in = hc_in - previous[1]
+                    d_out = hc_out - previous[2]
+                    if elapsed > 0 and d_in >= 0 and d_out >= 0:
+                        rate_in = round(d_in * 8 / elapsed)
+                        rate_out = round(d_out * 8 / elapsed)
+                self._counters[index] = (now, hc_in, hc_out)
+            logical_rates[index] = {
+                "in": rate_in,
+                "out": rate_out,
+                "rate_available": isinstance(hc_in, int) and isinstance(hc_out, int),
+                "spd": int(values.get(IF_HIGH_SPEED + (index,), 0) or 0),
+                "ie": int(values.get(IF_IN_ERRORS + (index,), 0) or 0),
+                "oe": int(values.get(IF_OUT_ERRORS + (index,), 0) or 0),
+            }
         uptime_s = uptime_seconds(values[SYS_UPTIME], values.get(HR_SYSTEM_UPTIME)) or 0.0
         boot = now - uptime_s
         if self._boot_ts is None or abs(boot - self._boot_ts) > 120:
@@ -1293,6 +1426,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "i": index,
                     "n": meta["name"],
                     "a": meta["alias"],
+                    **logical_rates.get(index, {}),
                     "oper": values.get(IF_OPER_STATUS + (index,)),
                     "up": (
                         None
@@ -1303,6 +1437,23 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 }
                 for index, meta in sorted(info.vpn_tunnels.items())
             ],
+            "loopbacks": [
+                {
+                    "i": index,
+                    "n": meta["name"],
+                    "a": meta["alias"],
+                    **logical_rates.get(index, {}),
+                    "oper": values.get(IF_OPER_STATUS + (index,)),
+                    "up": (
+                        None
+                        if values.get(IF_OPER_STATUS + (index,)) is None
+                        or values.get(IF_OPER_STATUS + (index,)) == 4
+                        else values.get(IF_OPER_STATUS + (index,)) == 1
+                    ),
+                }
+                for index, meta in sorted(info.loopbacks.items())
+            ],
+            "routing": info.routing,
             "poe": poe,
             "stp": stp,
             "sensors": sensors,

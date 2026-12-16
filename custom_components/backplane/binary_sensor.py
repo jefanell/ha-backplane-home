@@ -53,6 +53,21 @@ async def async_setup_entry(
     add_vpn_tunnel_sensors()
     entry.async_on_unload(coordinator.async_add_listener(add_vpn_tunnel_sensors))
 
+    known_loopbacks: set[int] = set()
+
+    def add_loopback_sensors() -> None:
+        loopbacks = (coordinator.data or {}).get("loopbacks", [])
+        new_loopbacks = [item for item in loopbacks if item["i"] not in known_loopbacks]
+        if not new_loopbacks:
+            return
+        known_loopbacks.update(item["i"] for item in new_loopbacks)
+        async_add_entities(
+            [BackplaneLoopbackSensor(coordinator, item["i"], item["n"]) for item in new_loopbacks]
+        )
+
+    add_loopback_sensors()
+    entry.async_on_unload(coordinator.async_add_listener(add_loopback_sensors))
+
 
 def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, tz=UTC).isoformat() if ts else None
@@ -218,4 +233,43 @@ class BackplaneVpnTunnelSensor(BackplaneEntity, BinarySensorEntity):
             "interface": tunnel["n"],
             "if_oper_status": tunnel["oper"],
             "description": tunnel["a"] or None,
+        }
+
+
+class BackplaneLoopbackSensor(BackplaneEntity, BinarySensorEntity):
+    """IF-MIB operational status for a loopback interface."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    def __init__(self, coordinator: BackplaneCoordinator, index: int, name: str) -> None:
+        super().__init__(coordinator, f"loopback_{index}")
+        self._index = index
+        self._interface_name = name
+        self._attr_name = f"{name} status"
+
+    def _loopback(self) -> dict | None:
+        for loopback in (self.coordinator.data or {}).get("loopbacks", []):
+            if loopback["i"] == self._index:
+                return loopback
+        return None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._loopback() is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        loopback = self._loopback()
+        return None if loopback is None else loopback["up"]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        loopback = self._loopback()
+        if loopback is None:
+            return {"if_index": self._index, "interface": self._interface_name}
+        return {
+            "if_index": self._index,
+            "interface": loopback["n"],
+            "if_oper_status": loopback["oper"],
+            "description": loopback["a"] or None,
         }

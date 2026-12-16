@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "backplane"
-VERSION = "0.10.20"
+VERSION = "0.10.22"
 
 CONF_COMMUNITY = "community"
 CONF_SCAN_INTERVAL = "scan_interval"
@@ -91,6 +91,12 @@ DOT1Q_TP_FDB_PORT = (1, 3, 6, 1, 2, 1, 17, 7, 1, 2, 2, 1, 2)
 DOT1D_TP_FDB_PORT = (1, 3, 6, 1, 2, 1, 17, 4, 3, 1, 2)
 # IP-MIB ARP table (routers): ifIndex.a.b.c.d -> MAC
 IP_NET_TO_MEDIA_PHYS = (1, 3, 6, 1, 2, 1, 4, 22, 1, 2)
+# RFC 4292 routing tables and total route count (scalar suffix .0).
+IP_CIDR_ROUTE_PROTO = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 7)
+IP_CIDR_ROUTE_TYPE = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 6)
+INET_CIDR_ROUTE_PROTO = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 9)
+INET_CIDR_ROUTE_TYPE = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 8)
+INET_CIDR_ROUTE_NUMBER = (1, 3, 6, 1, 2, 1, 4, 24, 6, 0)
 
 # ---- LLDP-MIB
 LLDP_LOC_PORT_ID = (1, 0, 8802, 1, 1, 2, 1, 3, 7, 1, 3)
