@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.25";
+const BP_VERSION = "0.10.26";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -34,6 +34,7 @@ const fmtDur = (seconds) => {
 const isWanPort = (p) => !!p.bp_wan || /^wan/i.test(p.n) || /^wan$/i.test(p.a || "");
 const isMx75 = (sys) => /\bmx75\b/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`);
 const isMx67w = (sys, item = {}) => /\bmx67w\b/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""} ${item.name || ""} ${item.model || ""} ${item.descr || ""}`);
+const isCisco1111x = (sys, item = {}) => /c1111x(?:-8p)?/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""} ${item.name || ""} ${item.model || ""} ${item.descr || ""}`);
 const firewallProfile = (sys, item = {}) => {
   const identity = `${sys.name || ""} ${sys.model || ""} ${sys.descr || ""} ${item.name || ""} ${item.model || ""} ${item.descr || ""}`;
   if (/\b(?:secure firewall|csf)[ -]?220\b/i.test(identity)) return { model: "Cisco Secure Firewall 220", copper: 4, sfp: 1 };
@@ -310,6 +311,17 @@ const STYLE = `
   .lg { font-size: 11px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 10px; background: color-mix(in srgb, var(--primary-text-color, #eee) 6%, transparent); }
   .lg i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex: 0 0 8px; }
   .list { display: grid; gap: 4px; }
+  .route-table { overflow-x: auto; margin-top: 8px; }
+  .route-table table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .route-table th,.route-table td { padding: 5px 7px; border-bottom: 1px solid color-mix(in srgb, var(--primary-text-color, #eee) 9%, transparent); text-align: left; white-space: nowrap; }
+  .route-table th { color: var(--_bp-a); font-weight: 600; }
+  .route-control { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
+  .routes-btn { font: inherit; font-size: 11px; cursor: pointer; padding: 4px 8px; border-radius: 7px; color: var(--primary-text-color, #eee); background: color-mix(in srgb, var(--primary-text-color, #eee) 5%, transparent); border: 1px solid color-mix(in srgb, var(--_bp-a) 35%, transparent); }
+  .routes-btn:hover:not(:disabled) { border-color: var(--_bp-a); color: var(--_bp-a); }
+  .routes-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .badges { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .badge { border:1px solid color-mix(in srgb, var(--_bp-a) 28%, transparent); border-radius:999px; padding:3px 8px; font-size:10px; white-space:nowrap; }
+  .badge b { margin-left:4px; }
   .li { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 8px; font-size: 12px; align-items: center; cursor: pointer; padding: 3px 4px; border-radius: 6px; }
   .li:hover { background: color-mix(in srgb, var(--_bp-a) 8%, transparent); }
   .li .p { color: var(--_bp-a); font-weight: 600; min-width: 34px; }
@@ -363,6 +375,7 @@ class BackplaneCard extends HTMLElement {
     super();
     this._selected = {};
     this._neighborOpen = {};
+    this._routesOpen = {};
     this._ignoredNeighbors = new Set();
     this._ignoredNeighborNames = new Set();
     this._poeOpen = {};
@@ -557,6 +570,13 @@ class BackplaneCard extends HTMLElement {
       });
       return;
     }
+    const routeToggle = path.find((el) => el.dataset && el.dataset.showRoutes);
+    if (routeToggle) {
+      const entity = routeToggle.dataset.showRoutes;
+      this._routesOpen[entity] = !this._routesOpen[entity];
+      this._render();
+      return;
+    }
     const target = path.find((el) => el.dataset && (el.dataset.port || el.dataset.close || el.dataset.vlan));
     if (!target) return;
     const entity = target.dataset.entity;
@@ -724,8 +744,10 @@ class BackplaneCard extends HTMLElement {
         ? this._renderFirewallPanel(firewall, eth, item, selected)
         : isMx67w(sys, item)
         ? this._renderMx67wPanel(eth, item, selected)
+        : isCisco1111x(sys, item)
+        ? this._renderCisco1111xPanel(eth, item, selected)
         : isCisco2901(sys, item)
-        ? this._renderCisco2901Panel(eth)
+        ? this._renderCisco2901Panel(eth, item, selected)
         : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
       const wide = eth.length > 24 ? " wide" : "";
       const compact = compactFront ? " compact" : "";
@@ -743,8 +765,10 @@ class BackplaneCard extends HTMLElement {
       ? this._renderFirewallPanel(firewall, eth, item, selected)
       : isMx67w(sys, item)
       ? this._renderMx67wPanel(eth, item, selected)
+      : isCisco1111x(sys, item)
+      ? this._renderCisco1111xPanel(eth, item, selected)
       : isCisco2901(sys, item)
-      ? this._renderCisco2901Panel(eth)
+      ? this._renderCisco2901Panel(eth, item, selected)
       : this._narrow && !smallDevice
       ? this._renderStacked(item, sys, eth, lagColor, selected, a.sensors || [], poe)
       : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, this._narrow ? 3 : 0);
@@ -793,7 +817,7 @@ class BackplaneCard extends HTMLElement {
           : firewall && selected < 0
           ? this._renderFirewallUnmonitoredDetail(item, selected, firewall)
           : ""
-        : this._renderNeighbors(item, eth);
+        : this._renderNeighbors(item, eth, a.routing || {});
 
     return `
       <div class="sw">
@@ -844,6 +868,19 @@ class BackplaneCard extends HTMLElement {
           return number(a) - number(b);
         });
       return { front, other: [] };
+    }
+    if (isCisco1111x(sys, item)) {
+      const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)0\/(?:0\/[01]|1\/[0-7])$/i.test(p.n))
+        .sort((a, b) => {
+          const aLan = a.n.match(/0\/1\/(\d+)$/i);
+          const bLan = b.n.match(/0\/1\/(\d+)$/i);
+          const aWan = a.n.match(/0\/0\/(\d+)$/i);
+          const bWan = b.n.match(/0\/0\/(\d+)$/i);
+          const order = (lan, wan) => lan ? Number(lan[1]) : 8 + Number(wan?.[1] || 0);
+          return order(aLan, aWan) - order(bLan, bWan);
+        });
+      const frontIds = new Set(front.map((p) => p.i));
+      return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
     }
     if (isCisco2901(sys, item)) {
       const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)0\/(?:0|1)$/i.test(p.n) || /^(?:Gi|GigabitEthernet)0\/1\/0$/i.test(p.n))
@@ -1092,34 +1129,88 @@ class BackplaneCard extends HTMLElement {
     </svg>`;
   }
 
-  _renderCisco2901Panel(ports) {
-    const W = 1060;
-    const H = 164;
-    const measured = new Map(ports.map((p) => [p.n.replace(/^GigabitEthernet/i, "Gi"), p]));
-    const jack = (name, x, fiber = false) => {
-      const p = measured.get(name);
-      const color = p?.up ? "#69f0ae" : "#52585a";
+  _renderCisco1111xPanel(ports, item = {}, selected = null) {
+    const W = 940;
+    const H = 202;
+    const byName = new Map(ports.map((p) => [p.n.replace(/^GigabitEthernet/i, "Gi").toLowerCase(), p]));
+    const jack = (name, label, x, y, fiber = false) => {
+      const p = byName.get(name.toLowerCase());
+      const color = p?.up ? speedColor(p.spd) : "#262626";
       const blink = p?.up ? blinkDuration(Math.max(p.in || 0, p.out || 0)) : null;
-      return `<g><text x="${x + 28}" y="89" text-anchor="middle" fill="#d6dada" font-size="9">${esc(name)}</text>
-        <rect x="${x}" y="97" width="56" height="42" rx="3" fill="#080b0e" stroke="#80888b"/>
-        ${fiber ? `<rect x="${x + 8}" y="108" width="40" height="18" rx="2" fill="#020405" stroke="#738085"/>` : `<path d="M${x + 8} 104h40v28H${x + 8}z" fill="#11171b" stroke="#738085"/><path d="M${x + 15} 125h26v4h-26z" fill="#95a0a3"/>`}
-        <circle cx="${x + 28}" cy="135" r="3" fill="${color}"${blink ? ` style="animation:bp-blink ${blink}s linear infinite"` : ""}/></g>`;
+      const isSelected = p && selected === p.i;
+      const title = [`${label} · ${p?.n || name}`, p ? (p.up ? speedLabel(p.spd) : p.adm ? "no link" : "disabled") : "link telemetry unavailable", p?.up ? `in ${fmtRate(p.in)} / out ${fmtRate(p.out)}` : ""].filter(Boolean).join("\n");
+      const socket = fiber
+        ? `<rect x="${x + 7}" y="${y + 8}" width="32" height="19" rx="2" fill="url(#bp-1111x-jack)" stroke="#333"/><rect x="${x + 12}" y="${y + 13}" width="22" height="9" fill="#000"/>`
+        : `<path d="M${x + 8} ${y + 7} H${x + 38} V${y + 23} H${x + 31} V${y + 28} H${x + 15} V${y + 23} H${x + 8} Z" fill="url(#bp-1111x-jack)" stroke="#2c2c2c"/><path d="M${x + 13} ${y + 9} h20" stroke="#7a6a20" stroke-width="2" stroke-dasharray="2 2" opacity="${p?.up ? 0.9 : 0.35}"/>`;
+      const xmark = p && !p.adm ? `<path d="M${x + 14} ${y + 10}l18 19m0-19L${x + 14} ${y + 29}" stroke="#ff5252" stroke-width="2"/>` : "";
+      return `<g class="port ${isSelected ? "sel" : ""}" ${p ? `data-port="${p.i}" data-entity="${esc(item.entity)}"` : ""}>
+        <title>${esc(title)}</title><text x="${x + 23}" y="${y - 6}" text-anchor="middle" fill="${label.startsWith("WAN") ? "#40c4ff" : "#d8e0e4"}" font-size="9" font-weight="600">${esc(label)}</text>
+        <rect class="body" x="${x}" y="${y}" width="46" height="36" rx="4" fill="#141414" stroke="${p?.up ? speedColor(p.spd) : "#444"}" stroke-width="1.4"${p?.up ? ` style="filter:drop-shadow(0 0 2px ${speedColor(p.spd)}66)"` : ""}/>
+        <rect x="${x + 4}" y="${y + 2.5}" width="9" height="3.2" rx="1" fill="${color}"${p?.up ? ` style="filter:drop-shadow(0 0 3px ${color})"` : ""}/>
+        <rect class="act ${blink ? "on" : ""}" x="${x + 33}" y="${y + 2.5}" width="9" height="3.2" rx="1" fill="${p?.up ? "#76ff03" : "#262626"}" ${blink ? `style="--d:${blink}s"` : ""}/>
+        ${socket}${xmark}</g>`;
     };
-    const bays = [3, 2, 1, 0].map((slot, i) => {
-      const x = 200 + i * 112;
-      return `<g><text x="${x + 49}" y="32" text-anchor="middle" fill="#c3c8c8" font-size="9">EHWIC ${slot}</text>
-        <rect x="${x}" y="39" width="98" height="44" rx="3" fill="#12181c" stroke="#7d8587"/>
-        ${slot === 0
-          ? `<text x="${x + 49}" y="56" text-anchor="middle" fill="#f2f2f2" font-size="8">HWIC-16A · 16 async</text><text x="${x + 49}" y="70" text-anchor="middle" fill="#c6c9c8" font-size="8">HWIC-1GE-SFP</text><rect x="${x + 25}" y="75" width="48" height="5" fill="#020405"/>`
-          : `<text x="${x + 49}" y="66" text-anchor="middle" fill="#62696b" font-size="8">empty bay</text>`}</g>`;
+    // Cisco numbers the switch block 0,2,4,6 across the upper row and
+    // 1,3,5,7 across the lower row.
+    const lan = Array.from({ length: 8 }, (_, n) => {
+      const row = n % 2;
+      const col = Math.floor(n / 2);
+      return jack(`Gi0/1/${n}`, `LAN ${n}`, 304 + col * 58, 57 + row * 65);
+    });
+    const wan = [
+      jack("Gi0/0/1", "WAN · GE0/0/1", 566, 84),
+      jack("Gi0/0/0", "WAN · GE0/0/0", 640, 84),
+      jack("Gi0/0/0", "SFP combo", 696, 84, true),
+    ].join("");
+    return `<svg viewBox="0 0 ${W} ${H}" width="${W}px" style="max-width:min(${W}px,100%);height:auto;display:block;margin:8px auto 0" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">
+      <defs><linearGradient id="bp-1111x-case" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient><linearGradient id="bp-1111x-jack" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#050505"/><stop offset="1" stop-color="#1a1a1a"/></linearGradient></defs>
+      <rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="10" fill="url(#bp-1111x-case)" style="stroke:color-mix(in srgb, var(--_bp-a, #00bceb) 55%, transparent)" stroke-width="1.5"/>
+      <circle cx="12" cy="38" r="3.2" fill="#000" stroke="#555"/><circle cx="12" cy="164" r="3.2" fill="#000" stroke="#555"/><circle cx="${W - 12}" cy="38" r="3.2" fill="#000" stroke="#555"/><circle cx="${W - 12}" cy="164" r="3.2" fill="#000" stroke="#555"/>
+      <text x="26" y="43" style="fill:var(--_bp-a, #00bceb)" font-size="12" font-weight="700">CISCO</text><text x="26" y="62" fill="#e0e0e0" font-size="10">1111X-8P</text><text x="26" y="80" fill="#9da8ad" font-size="8" letter-spacing="1">8-PORT SWITCH</text>
+      <rect x="24" y="96" width="232" height="58" rx="4" fill="#252b2e" stroke="#414a4e"/><path d="M34 105h212M34 112h212M34 119h212M34 126h212M34 133h212M34 140h212" stroke="#5a6367" stroke-width="1" opacity=".65"/>
+      <text x="284" y="39" fill="#9da8ad" font-size="8" letter-spacing="1">LAN SWITCH · 0, 2, 4, 6 ABOVE 1, 3, 5, 7</text>
+      ${lan.join("")}
+      <text x="564" y="66" fill="#9da8ad" font-size="8" letter-spacing="1">WAN · ONE RJ45 + COMBO RJ45/SFP</text>${wan}
+      <rect x="790" y="75" width="38" height="24" rx="2" fill="#070b0e" stroke="#65737a"/><text x="809" y="111" text-anchor="middle" fill="#aab5ba" font-size="8">USB</text>
+      <rect x="844" y="75" width="38" height="24" rx="2" fill="#070b0e" stroke="#65737a"/><text x="863" y="111" text-anchor="middle" fill="#aab5ba" font-size="8">CONSOLE</text>
+      <circle cx="797" cy="143" r="4" fill="#151a1d" stroke="#7b8589"/><text x="807" y="146" fill="#aab5ba" font-size="8">RESET</text><circle cx="862" cy="143" r="4" fill="#151a1d" stroke="#7b8589"/><text x="872" y="146" fill="#aab5ba" font-size="8">POWER</text>
+      <text x="${W - 22}" y="190" text-anchor="end" fill="#849197" font-size="8">Cisco C1111X-8P · I/O panel</text>
+    </svg>`;
+  }
+
+  _renderCisco2901Panel(ports, item = {}, selected = null) {
+    const W = 1060;
+    const H = 174;
+    const measured = new Map(ports.map((p) => [p.n.replace(/^GigabitEthernet/i, "Gi").toLowerCase(), p]));
+    const jack = (name, label, x, fiber = false, y = 62) => {
+      const p = measured.get(name.toLowerCase());
+      const color = p?.up ? speedColor(p.spd) : "#262626";
+      const blink = p?.up ? blinkDuration(Math.max(p.in || 0, p.out || 0)) : null;
+      const isSelected = p && selected === p.i;
+      const title = [`${label} · ${p?.n || name}`, p ? (p.up ? speedLabel(p.spd) : p.adm ? "no link" : "disabled") : "link telemetry unavailable", p?.up ? `in ${fmtRate(p.in)} / out ${fmtRate(p.out)}` : ""].filter(Boolean).join("\n");
+      return `<g class="port ${isSelected ? "sel" : ""}" ${p ? `data-port="${p.i}" data-entity="${esc(item.entity)}"` : ""}>
+        <title>${esc(title)}</title><text x="${x + 25}" y="${y - 8}" text-anchor="middle" fill="#d8e0e4" font-size="9" font-weight="600">${esc(label)}</text>
+        <rect class="body" x="${x}" y="${y}" width="50" height="38" rx="4" fill="#141414" stroke="${p?.up ? speedColor(p.spd) : "#444"}" stroke-width="1.4"${p?.up ? ` style="filter:drop-shadow(0 0 2px ${speedColor(p.spd)}66)"` : ""}/>
+        <rect x="${x + 4}" y="${y + 2.5}" width="9" height="3.2" rx="1" fill="${color}"${p?.up ? ` style="filter:drop-shadow(0 0 3px ${color})"` : ""}/><rect class="act ${blink ? "on" : ""}" x="${x + 37}" y="${y + 2.5}" width="9" height="3.2" rx="1" fill="${p?.up ? "#76ff03" : "#262626"}" ${blink ? `style="--d:${blink}s"` : ""}/>
+        ${fiber ? `<rect x="${x + 9}" y="${y + 11}" width="32" height="19" rx="2" fill="url(#bp-2901-jack)" stroke="#333"/><rect x="${x + 14}" y="${y + 16}" width="22" height="9" fill="#000"/>` : `<path d="M${x + 9} ${y + 8} H${x + 41} V${y + 25} H${x + 34} V${y + 30} H${x + 16} V${y + 25} H${x + 9} Z" fill="url(#bp-2901-jack)" stroke="#2c2c2c"/><path d="M${x + 14} ${y + 10}h22" stroke="#7a6a20" stroke-width="2" stroke-dasharray="2 2" opacity="${p?.up ? 0.9 : 0.35}"/>`}
+      </g>`;
+    };
+    const slots = [3, 2, 1, 0].map((slot, i) => {
+      const x = 232 + i * 120;
+      if (slot !== 0) return `<g><text x="${x + 52}" y="33" text-anchor="middle" fill="#c3c8c8" font-size="9">EHWIC ${slot}</text><rect x="${x}" y="40" width="104" height="98" rx="3" fill="#12181c" stroke="#7d8587"/><text x="${x + 52}" y="92" text-anchor="middle" fill="#62696b" font-size="8">empty slot</text></g>`;
+      return `<g><text x="${x + 52}" y="33" text-anchor="middle" fill="#c3c8c8" font-size="9">EHWIC 0 · SUBSLOTS 0 / 1</text><rect x="${x}" y="40" width="104" height="98" rx="3" fill="#12181c" stroke="#7d8587"/>
+        <rect x="${x + 5}" y="45" width="94" height="39" rx="2" fill="#222a2e" stroke="#687479"/><text x="${x + 52}" y="59" text-anchor="middle" fill="#e0e5e6" font-size="8">HWIC-16A</text><text x="${x + 52}" y="73" text-anchor="middle" fill="#9da8ad" font-size="7">16-port async · serial</text><rect x="${x + 38}" y="77" width="28" height="4" fill="#080b0e" stroke="#798489"/>
+        <rect x="${x + 5}" y="89" width="94" height="44" rx="2" fill="#222a2e" stroke="#687479"/><text x="${x + 52}" y="101" text-anchor="middle" fill="#e0e5e6" font-size="8">HWIC-1GE-SFP</text>${jack("Gi0/1/0", "GE0/1/0", x + 27, true, 95)}</g>`;
     }).join("");
     return `<svg viewBox="0 0 ${W} ${H}" width="${W}px" style="max-width:min(${W}px,100%);height:auto;display:block;margin:8px auto 0" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">
-      <defs><linearGradient id="bp-2901-case" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a5053"/><stop offset="1" stop-color="#22282b"/></linearGradient></defs>
-      <rect x="2" y="2" width="${W - 4}" height="${H - 4}" rx="10" fill="url(#bp-2901-case)" stroke="#7b8386" stroke-width="2"/>
-      <text x="24" y="48" fill="#e6e8e8" font-size="12" font-weight="700">CISCO</text><text x="24" y="68" fill="#d6dada" font-size="10">2901</text><text x="24" y="83" fill="#aab2b5" font-size="8" letter-spacing="1">BACK PANEL</text>
-      ${bays}<text x="864" y="32" text-anchor="middle" fill="#c3c8c8" font-size="9">BUILT-IN GIGABIT ETHERNET</text>
-      ${jack("Gi0/0", 820)}${jack("Gi0/1", 884)}${jack("Gi0/1/0", 948, true)}
-      <text x="${W - 18}" y="155" text-anchor="end" fill="#98a2a5" font-size="8">Cisco 2901 chassis · installed HWIC modules</text>
+      <defs><linearGradient id="bp-2901-case" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient><linearGradient id="bp-2901-jack" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#050505"/><stop offset="1" stop-color="#1a1a1a"/></linearGradient></defs>
+      <rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="10" fill="url(#bp-2901-case)" style="stroke:color-mix(in srgb, var(--_bp-a, #00bceb) 55%, transparent)" stroke-width="1.5"/>
+      <circle cx="12" cy="35" r="3.2" fill="#000" stroke="#555"/><circle cx="12" cy="139" r="3.2" fill="#000" stroke="#555"/><circle cx="${W - 12}" cy="35" r="3.2" fill="#000" stroke="#555"/><circle cx="${W - 12}" cy="139" r="3.2" fill="#000" stroke="#555"/>
+      <text x="24" y="48" style="fill:var(--_bp-a, #00bceb)" font-size="12" font-weight="700">CISCO</text><text x="24" y="66" fill="#e0e0e0" font-size="10">2901 / K9</text><text x="24" y="83" fill="#9da8ad" font-size="8" letter-spacing="1">EHWIC · REAR I/O</text>
+      <rect x="24" y="95" width="180" height="34" rx="3" fill="#151a1d" stroke="#384247"/><text x="34" y="108" fill="#9da8ad" font-size="7">AUX</text><rect x="68" y="103" width="32" height="12" fill="#050607" stroke="#65737a"/><text x="84" y="126" text-anchor="middle" fill="#aab5ba" font-size="7">CONSOLE</text><rect x="112" y="102" width="24" height="14" fill="#050607" stroke="#65737a"/><rect x="145" y="102" width="24" height="14" fill="#050607" stroke="#65737a"/><text x="140" y="126" text-anchor="middle" fill="#aab5ba" font-size="7">USB / CF</text>
+      ${slots}<text x="808" y="33" text-anchor="middle" fill="#c3c8c8" font-size="9">BUILT-IN GIGABIT ETHERNET</text>
+      ${jack("Gi0/0", "GE0/0", 770)}${jack("Gi0/1", "GE0/1", 836)}
+      <text x="${W - 18}" y="158" text-anchor="end" fill="#849197" font-size="8">Cisco 2901 · installed HWIC-16A + HWIC-1GE-SFP</text>
     </svg>`;
   }
 
@@ -1501,7 +1592,7 @@ class BackplaneCard extends HTMLElement {
       .join("")}</div>`;
   }
 
-  _renderNeighbors(item, eth) {
+  _renderNeighbors(item, eth, routing = {}) {
     const withNb = [...eth, ...lagPorts(item, this._hass)].filter((p) =>
       (p.nb && !this._ignoredNeighbors.has(p.nb.ip) && !this._ignoredNeighborNames.has(String(p.nb.name || "").toLowerCase().split(".")[0])) || (!p.nb && p.mac && p.mac.length && p.mac.length <= 3 && p.mac.some(macName)),
     );
@@ -1533,10 +1624,28 @@ class BackplaneCard extends HTMLElement {
     const neighborBox = withNb.length
       ? `<details class="box" data-neighbors="${esc(item.entity)}" ${this._neighborOpen[item.entity] ? "open" : ""}><summary><h4>Neighbours &amp; devices <span>LLDP + MAC</span></h4></summary><div class="list">${nbList}</div></details>`
       : "";
-    const talkerBox = busiest.length
-      ? `<div class="box"><h4>Top talkers <span>tap a port for details</span></h4><div class="list">${topList}</div></div>`
+    const interfacesBox = busiest.length
+      ? `<div class="box"><h4>Top Interfaces by Traffic <span>tap a port for details</span></h4><div class="list">${topList}</div></div>`
+      : `<div class="box"><h4>Top Interfaces by Traffic</h4><div class="muted">No active physical interfaces with traffic.</div></div>`;
+    const routes = Array.isArray(routing.routes) ? routing.routes : [];
+    const routeCount = Number.isInteger(routing.total) ? `${routing.total}` : "—";
+    const protocols = Object.entries(routing.by_protocol || {}).sort((a, b) => b[1] - a[1]);
+    const protocolBadges = protocols.length
+      ? `<div class="badges">${protocols.slice(0, 5).map(([name, count]) => `<span class="badge">${esc(name)} <b>${count}</b></span>`).join("")}</div>`
       : "";
-    return `${neighborBox}${talkerBox}`;
+    const routeButton = routes.length
+      ? `<button class="routes-btn" data-show-routes="${esc(item.entity)}">${this._routesOpen[item.entity] ? "Hide routes" : "Show routes"}</button>`
+      : `<button class="routes-btn" disabled title="This SNMP agent reports no route rows">Show routes</button>`;
+    const routeMessage = !routing.supported
+      ? `<div class="muted">Route table data is unavailable from this SNMP agent.</div>`
+      : routes.length
+      ? ""
+      : `<div class="muted">The agent reports the route count but does not expose route entries over SNMP.</div>`;
+    const routeBox = `<div class="box"><h4>Route Count</h4><div class="route-control"><strong>${esc(routeCount)}</strong><span>${Number.isInteger(routing.total) ? "routes" : "entries unavailable"}</span>${routeButton}</div>${protocolBadges}${routeMessage}</div>`;
+    const routeDetails = this._routesOpen[item.entity] && routes.length
+      ? `<div class="box" style="flex-basis:100%"><h4>Routes <span>${routes.length}${routing.routes_truncated ? "+" : ""} entries</span></h4><div class="route-table"><table><thead><tr><th>Destination</th><th>Next hop</th><th>Protocol</th><th>Interface</th><th>Metric</th></tr></thead><tbody>${routes.map((route) => `<tr><td>${esc(route.prefix || "—")}</td><td>${esc(route.next_hop || "—")}</td><td>${esc(route.protocol || "—")}${route.type ? ` · ${esc(route.type)}` : ""}</td><td>${esc(route.interface || "—")}</td><td>${route.metric != null ? esc(route.metric) : "—"}</td></tr>`).join("")}</tbody></table></div>${routing.routes_truncated ? `<div class="muted">Showing the first ${routes.length} routes; the SNMP walk limit was reached.</div>` : ""}</div>`
+      : "";
+    return `${neighborBox}<div class="row">${interfacesBox}${routeBox}</div>${routeDetails}`;
   }
 
   _renderDetail(item, port, lagColor) {

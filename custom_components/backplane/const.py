@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "backplane"
-VERSION = "0.10.25"
+VERSION = "0.10.26"
 
 CONF_COMMUNITY = "community"
 CONF_SCAN_INTERVAL = "scan_interval"
@@ -94,6 +94,18 @@ IP_NET_TO_MEDIA_PHYS = (1, 3, 6, 1, 2, 1, 4, 22, 1, 2)
 # RFC 4292 routing tables and total route count (scalar suffix .0).
 IP_CIDR_ROUTE_PROTO = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 7)
 IP_CIDR_ROUTE_TYPE = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 6)
+IP_CIDR_ROUTE_DEST = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 1)
+IP_CIDR_ROUTE_MASK = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 2)
+IP_CIDR_ROUTE_NEXTHOP = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 4)
+IP_CIDR_ROUTE_IFINDEX = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 5)
+IP_CIDR_ROUTE_METRIC1 = (1, 3, 6, 1, 2, 1, 4, 24, 4, 1, 10)
+INET_CIDR_ROUTE_DEST_TYPE = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 1)
+INET_CIDR_ROUTE_DEST = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 2)
+INET_CIDR_ROUTE_PREFIX = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 3)
+INET_CIDR_ROUTE_NEXTHOP_TYPE = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 5)
+INET_CIDR_ROUTE_NEXTHOP = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 6)
+INET_CIDR_ROUTE_IFINDEX = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 7)
+INET_CIDR_ROUTE_METRIC1 = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 12)
 INET_CIDR_ROUTE_PROTO = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 9)
 INET_CIDR_ROUTE_TYPE = (1, 3, 6, 1, 2, 1, 4, 24, 7, 1, 8)
 INET_CIDR_ROUTE_NUMBER = (1, 3, 6, 1, 2, 1, 4, 24, 6, 0)

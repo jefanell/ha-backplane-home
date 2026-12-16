@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
 import time
@@ -86,6 +87,18 @@ from .const import (
     IF_TYPE,
     IP_CIDR_ROUTE_PROTO,
     IP_CIDR_ROUTE_TYPE,
+    IP_CIDR_ROUTE_DEST,
+    IP_CIDR_ROUTE_MASK,
+    IP_CIDR_ROUTE_NEXTHOP,
+    IP_CIDR_ROUTE_IFINDEX,
+    IP_CIDR_ROUTE_METRIC1,
+    INET_CIDR_ROUTE_DEST_TYPE,
+    INET_CIDR_ROUTE_DEST,
+    INET_CIDR_ROUTE_PREFIX,
+    INET_CIDR_ROUTE_NEXTHOP_TYPE,
+    INET_CIDR_ROUTE_NEXTHOP,
+    INET_CIDR_ROUTE_IFINDEX,
+    INET_CIDR_ROUTE_METRIC1,
     INET_CIDR_ROUTE_NUMBER,
     INET_CIDR_ROUTE_PROTO,
     INET_CIDR_ROUTE_TYPE,
@@ -229,6 +242,109 @@ def _text(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace").strip("\x00").strip()
     return str(value).strip()
+
+
+def _route_address(value: Any, address_type: int | None = None) -> str:
+    """Format an SNMP InetAddress or return its printable value."""
+    if isinstance(value, bytes):
+        raw = value
+        if address_type in (3, 4) and len(raw) in (8, 20):
+            raw = raw[:-4]  # IPv4z / IPv6z address; omit the zone index.
+        try:
+            return str(ipaddress.ip_address(raw))
+        except ValueError:
+            return raw.decode("utf-8", errors="replace").strip("\x00")
+    text = _text(value)
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return text
+
+
+def _route_rows(
+    protocol_v4: dict[Oid, Any],
+    type_v4: dict[Oid, Any],
+    dest_v4: dict[Oid, Any],
+    mask_v4: dict[Oid, Any],
+    next_v4: dict[Oid, Any],
+    ifindex_v4: dict[Oid, Any],
+    metric_v4: dict[Oid, Any],
+    protocol_inet: dict[Oid, Any],
+    type_inet: dict[Oid, Any],
+    dest_type_inet: dict[Oid, Any],
+    dest_inet: dict[Oid, Any],
+    prefix_inet: dict[Oid, Any],
+    next_type_inet: dict[Oid, Any],
+    next_inet: dict[Oid, Any],
+    ifindex_inet: dict[Oid, Any],
+    metric_inet: dict[Oid, Any],
+    ifnames: dict[Oid, Any],
+    limit: int = 1000,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Join routing table columns into concise, displayable route entries."""
+    proto_names = {**_ROUTE_PROTOCOLS}
+    type_names = {1: "Other", 2: "Reject", 3: "Local", 4: "Remote"}
+    interfaces = {index[0]: _text(name) for index, name in ifnames.items() if index}
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+
+    for index, protocol in protocol_v4.items():
+        destination = _route_address(dest_v4.get(index))
+        mask = _route_address(mask_v4.get(index))
+        if not destination and len(index) >= 13:
+            destination = ".".join(str(part) for part in index[:4])
+        if not mask and len(index) >= 13:
+            mask = ".".join(str(part) for part in index[4:8])
+        try:
+            prefix = ipaddress.IPv4Network(f"0.0.0.0/{mask}", strict=False).prefixlen
+        except (ipaddress.AddressValueError, ipaddress.NetmaskValueError):
+            prefix = None
+        prefix_text = f"{destination}/{prefix}" if destination and prefix is not None else destination
+        next_hop = _route_address(next_v4.get(index))
+        ifindex = ifindex_v4.get(index)
+        proto = proto_names.get(protocol, f"Other ({protocol})")
+        key = (prefix_text, next_hop, proto, str(ifindex or ""))
+        if not prefix_text or key in seen:
+            continue
+        seen.add(key)
+        row: dict[str, Any] = {
+            "prefix": prefix_text,
+            "next_hop": next_hop or "Direct",
+            "protocol": proto,
+            "type": type_names.get(type_v4.get(index), ""),
+            "interface": interfaces.get(ifindex, "") if isinstance(ifindex, int) else "",
+        }
+        metric = metric_v4.get(index)
+        if isinstance(metric, int) and metric >= 0:
+            row["metric"] = metric
+        rows.append(row)
+
+    for index, protocol in protocol_inet.items():
+        dest_type = dest_type_inet.get(index)
+        destination = _route_address(dest_inet.get(index), dest_type)
+        prefix = prefix_inet.get(index)
+        prefix_text = f"{destination}/{prefix}" if destination and isinstance(prefix, int) else destination
+        next_hop = _route_address(next_inet.get(index), next_type_inet.get(index))
+        ifindex = ifindex_inet.get(index)
+        proto = proto_names.get(protocol, f"Other ({protocol})")
+        key = (prefix_text, next_hop, proto, str(ifindex or ""))
+        if not prefix_text or key in seen:
+            continue
+        seen.add(key)
+        row = {
+            "prefix": prefix_text,
+            "next_hop": next_hop or "Direct",
+            "protocol": proto,
+            "type": type_names.get(type_inet.get(index), ""),
+            "interface": interfaces.get(ifindex, "") if isinstance(ifindex, int) else "",
+        }
+        metric = metric_inet.get(index)
+        if isinstance(metric, int) and metric >= 0:
+            row["metric"] = metric
+        rows.append(row)
+
+    rows.sort(key=lambda route: (route["prefix"], route["protocol"], route["next_hop"], route["interface"]))
+    return rows[:limit], len(rows) > limit
 
 
 def _printable(value: Any) -> str:
@@ -535,6 +651,25 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             route_proto_inet = await client.walk(INET_CIDR_ROUTE_PROTO, max_repetitions=16, max_results=5000)
             route_types_v4 = await client.walk(IP_CIDR_ROUTE_TYPE, max_repetitions=16, max_results=5000)
             route_types_inet = await client.walk(INET_CIDR_ROUTE_TYPE, max_repetitions=16, max_results=5000)
+            route_rows = _route_rows(
+                route_proto_v4,
+                route_types_v4,
+                await client.walk(IP_CIDR_ROUTE_DEST, max_repetitions=16, max_results=5000),
+                await client.walk(IP_CIDR_ROUTE_MASK, max_repetitions=16, max_results=5000),
+                await client.walk(IP_CIDR_ROUTE_NEXTHOP, max_repetitions=16, max_results=5000),
+                await client.walk(IP_CIDR_ROUTE_IFINDEX, max_repetitions=16, max_results=5000),
+                await client.walk(IP_CIDR_ROUTE_METRIC1, max_repetitions=16, max_results=5000),
+                route_proto_inet,
+                route_types_inet,
+                await client.walk(INET_CIDR_ROUTE_DEST_TYPE, max_repetitions=16, max_results=5000),
+                await client.walk(INET_CIDR_ROUTE_DEST, max_repetitions=16, max_results=5000),
+                await client.walk(INET_CIDR_ROUTE_PREFIX, max_repetitions=16, max_results=5000),
+                await client.walk(INET_CIDR_ROUTE_NEXTHOP_TYPE, max_repetitions=16, max_results=5000),
+                await client.walk(INET_CIDR_ROUTE_NEXTHOP, max_repetitions=16, max_results=5000),
+                await client.walk(INET_CIDR_ROUTE_IFINDEX, max_repetitions=16, max_results=5000),
+                await client.walk(INET_CIDR_ROUTE_METRIC1, max_repetitions=16, max_results=5000),
+                names,
+            )
             route_total_values = await client.get([INET_CIDR_ROUTE_NUMBER])
             route_total = route_total_values.get(INET_CIDR_ROUTE_NUMBER)
             protocol_counts = _route_counts(route_proto_v4, route_proto_inet)
@@ -555,10 +690,12 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "by_type": dict(sorted(type_counts.items())),
                 "protocol_breakdown": bool(protocol_counts),
                 "type_breakdown": bool(type_counts),
+                "routes": route_rows[0],
+                "routes_truncated": route_rows[1],
             }
         except (SnmpError, OSError) as err:
             _LOGGER.debug("Route tables unavailable on %s: %s", self.host, err)
-            info.routing = {"supported": False, "total": None, "by_protocol": {}, "by_type": {}}
+            info.routing = {"supported": False, "total": None, "by_protocol": {}, "by_type": {}, "routes": [], "routes_truncated": False}
 
         all_names = {_text(v) for v in names.values()}
         has_switch_ports = any(re.match(r"^(lan\d+|wan\d*)$", n) for n in all_names)
