@@ -1027,7 +1027,7 @@ class BackplaneCard extends HTMLElement {
       const util = up && port.spd ? Math.max(port.in, port.out) / (port.spd * 1e6) : 0;
       const frontOnly = !!(this._config && this._config.front_panel_only);
       const utilWidth = up && !frontOnly ? Math.max(util > 0 ? 2 : 0, Math.min(1, Math.sqrt(util)) * (PW - 8)) : 0;
-      const blink = up && !frontOnly ? blinkDuration(Math.max(port.in, port.out)) : null;
+      const blink = up ? blinkDuration(Math.max(port.in, port.out)) : null;
       const poeOn = port.poe === "delivering";
       const isSel = selected === port.i;
       const lag = port.lag ? lagColor[port.lag] : null;
