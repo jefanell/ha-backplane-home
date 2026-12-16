@@ -146,7 +146,12 @@ from .const import (
 from .config_flow import build_client
 from .health import evaluate
 from .fmc_routes import FmcApiError, FmcRoutesClient
-from .meraki_routes import MerakiApiError, MerakiRoutesClient, api_key_from_entries
+from .meraki_routes import (
+    MerakiApiError,
+    MerakiRoutesClient,
+    api_key_from_entries,
+    is_meraki_mx,
+)
 from .mibs import (
     MikrotikOptic,
     ent_physical_model,
@@ -1286,11 +1291,11 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def meraki_routes_enabled(self) -> bool:
         """Whether this MX can use the already configured Meraki Dashboard API key."""
         model = str(self.static.model if self.static else "")
-        return model.upper().startswith("MX") and bool(api_key_from_entries(self.hass))
+        return is_meraki_mx(model) and bool(api_key_from_entries(self.hass))
 
     async def _poll_meraki_routes(self, *, force: bool = False) -> None:
         """Refresh MX connected VLANs and configured static routes from Meraki."""
-        if self.static is None or not str(self.static.model or "").upper().startswith("MX"):
+        if self.static is None or not is_meraki_mx(str(self.static.model or "")):
             return
         api_key = api_key_from_entries(self.hass)
         if not api_key:
