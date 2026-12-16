@@ -699,7 +699,13 @@ class BackplaneCard extends HTMLElement {
     const firewall = firewallProfile(sys, item);
     const physicalItem = {
       ...item,
-      physical_port_map: { ...(a.physical_port_map || {}), ...(item.physical_port_map || {}) },
+      physical_port_map: {
+        ...(a.physical_port_map || {}),
+        ...(firewall && /(?:secure\s*)?firewall\s*220/i.test(`${sys.model || ""} ${sys.descr || ""}`)
+          ? { "1": "outside1", "2": "outside2", "5": "inside" }
+          : {}),
+        ...(item.physical_port_map || {}),
+      },
     };
     const physical = this._physicalPorts(sys, allEth, physicalItem);
     const eth = physical.front;
