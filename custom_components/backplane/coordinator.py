@@ -489,7 +489,11 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for suffix, if_type in sorted(types.items()):
             index = suffix[0]
             name = _text(names.get(suffix)) or str(index)
-            if if_type == IFTYPE_TUNNEL:
+            # Standard VTI interfaces use ifType=tunnel(131), while some
+            # firewall agents expose only the interface name reliably.
+            if if_type == IFTYPE_TUNNEL or re.match(
+                r"^(?:Tunnel|VTI)\d+(?:$|[/.])", name, re.IGNORECASE
+            ):
                 info.vpn_tunnels[index] = {
                     "name": name,
                     "alias": _text(aliases.get(suffix)),
