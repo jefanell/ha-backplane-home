@@ -559,7 +559,7 @@ class BackplaneCard extends HTMLElement {
     const frontOnly = !!this._config.front_panel_only;
     const sections = this._items.map((item) => this._renderSwitch(item)).join("");
     const topo = this._config.topology === false ? "" : this._renderTopology();
-    const frontStyle = frontOnly ? `.front-only .front-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); gap:12px; align-items:start; } .front-only .sw { min-width:0; margin:0; padding:12px; border:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); border-radius:10px; } .front-only .sw.wide { grid-column:1/-1; } .front-only .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .front-only .panel { margin:0; } .front-only .panel svg { display:block; margin:0; }` : "";
+    const frontStyle = frontOnly ? `.front-only .front-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); gap:12px; align-items:start; } .front-only .sw { min-width:0; margin:0; padding:12px; border:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); border-radius:10px; } .front-only .sw.wide { grid-column:1/-1; } .front-only .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .front-only .chips { justify-content:flex-start; margin:0 0 8px; } .front-only .panel { margin:0; } .front-only .panel svg { display:block; margin:0; }` : "";
     const content = frontOnly ? `<div class="front-panels">${sections}</div>` : sections;
     this.shadowRoot.innerHTML = `<style>${STYLE}${frontStyle}</style><ha-card class="${frontOnly ? "front-only" : ""}" style="${esc(appearanceVars(this._config))}">${topo}${content}</ha-card>`;
   }
@@ -701,7 +701,7 @@ class BackplaneCard extends HTMLElement {
     if (this._config.front_panel_only) {
       const svg = this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
       const wide = eth.length > 24 ? " wide" : "";
-      return `<div class="sw faceplate${wide}"><div class="face-title">${esc(title)}</div><div class="panel">${svg}</div></div>`;
+      return `<div class="sw faceplate${wide}"><div class="face-title">${esc(title)}</div><div class="chips">${chips}</div><div class="panel">${svg}</div></div>`;
     }
     const smallDevice = isMx75(sys) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = this._narrow && !smallDevice
