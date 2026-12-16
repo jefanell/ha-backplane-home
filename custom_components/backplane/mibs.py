@@ -26,6 +26,7 @@ _OPTICAL_MODULE_PRESENT = 13
 _OPTICAL_PART_NUMBER = 14
 
 _ENTITY_MODEL_PATTERNS = (
+    re.compile(r"\bCISCO\d{4}/K9\b", re.IGNORECASE),
     re.compile(r"\b(?:WS-)?C\d{4,5}[A-Z0-9]*(?:-[A-Z0-9]+)*\b", re.IGNORECASE),
     re.compile(r"\bMS\d{3,4}-[A-Z0-9-]+\b", re.IGNORECASE),
     re.compile(r"\bM[RX]\d{2,3}[A-Z0-9-]*\b", re.IGNORECASE),

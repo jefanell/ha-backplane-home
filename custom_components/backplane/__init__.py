@@ -213,13 +213,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
 
     async def _add_neighbor(call: ServiceCall) -> None:
-        """Open the normal setup flow for a neighbor shown by the topology map."""
+        """Open setup for a discovered LLDP/CDP neighbor at its management address."""
         host = call.data["host"].strip()
+        requested_name = call.data.get("name", "").strip()
         configured = {
             entry.data.get("host")
             for entry in hass.config_entries.async_entries(DOMAIN)
         }
-        if host in configured:
+        if not host or host in configured:
             return
 
         for entry in hass.config_entries.async_entries(DOMAIN):
@@ -229,7 +230,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             if coordinator is None or coordinator.static is None:
                 continue
             neighbor = next(
-                (item for item in coordinator.static.neighbors.values() if item.get("ip") == host),
+                (
+                    item for item in coordinator.static.neighbors.values()
+                    if item.get("ip") == host
+                    or (
+                        requested_name
+                        and _neighbor_identity(item.get("name", "")) == _neighbor_identity(requested_name)
+                    )
+                ),
                 None,
             )
             if neighbor is None:
@@ -247,7 +255,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 context={"source": SOURCE_INTEGRATION_DISCOVERY},
                 data={
                     "host": host,
-                    "name": neighbor.get("name") or host,
+                    "name": neighbor.get("name") or requested_name or host,
                     "source_entry": entry.entry_id,
                 },
             )
@@ -284,7 +292,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DOMAIN,
         "add_neighbor",
         _add_neighbor,
-        schema=vol.Schema({vol.Required("host"): cv.string}),
+        schema=vol.Schema({vol.Required("host"): cv.string, vol.Optional("name", default=""): cv.string}),
     )
     hass.services.async_register(
         DOMAIN,

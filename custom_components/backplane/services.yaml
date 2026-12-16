@@ -7,8 +7,13 @@ add_neighbor:
   fields:
     host:
       name: Host
-      description: The neighbor address shown on the topology map.
+      description: Neighbor management address shown on the map, or manually entered when it was not advertised.
       required: true
+      selector:
+        text:
+    name:
+      name: Neighbor name
+      description: LLDP/CDP name, used to validate a manually entered address when the neighbor did not advertise one.
       selector:
         text:
 get_manual_links:
