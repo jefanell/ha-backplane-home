@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.28";
+const BP_VERSION = "0.10.33";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -697,7 +697,11 @@ class BackplaneCard extends HTMLElement {
     });
     const allEth = ports.filter((p) => p.k === "eth");
     const firewall = firewallProfile(sys, item);
-    const physical = this._physicalPorts(sys, allEth, item);
+    const physicalItem = {
+      ...item,
+      physical_port_map: { ...(a.physical_port_map || {}), ...(item.physical_port_map || {}) },
+    };
+    const physical = this._physicalPorts(sys, allEth, physicalItem);
     const eth = physical.front;
     const otherMeasured = physical.other;
     const lags = ports.filter((p) => p.k === "lag");
@@ -746,7 +750,7 @@ class BackplaneCard extends HTMLElement {
     const selected = this._selected[item.entity];
     if (this._config.front_panel_only) {
       const svg = firewall
-        ? this._renderFirewallPanel(firewall, eth, item, selected)
+        ? this._renderFirewallPanel(firewall, eth, physicalItem, selected)
         : isMx67w(sys, item)
         ? this._renderMx67wPanel(eth, item, selected)
         : isCisco1111x(sys, item)
@@ -767,7 +771,7 @@ class BackplaneCard extends HTMLElement {
     }
     const smallDevice = isMx75(sys) || isMx67w(sys, item) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = firewall
-      ? this._renderFirewallPanel(firewall, eth, item, selected)
+      ? this._renderFirewallPanel(firewall, eth, physicalItem, selected)
       : isMx67w(sys, item)
       ? this._renderMx67wPanel(eth, item, selected)
       : isCisco1111x(sys, item)

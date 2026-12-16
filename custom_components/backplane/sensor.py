@@ -177,7 +177,7 @@ class BackplaneMapSensor(BackplaneEntity, SensorEntity):
     _attr_translation_key = "port_map"
     _attr_icon = "mdi:switch"
     _unrecorded_attributes = frozenset(
-        {"backplane", "system", "ports", "vpn_tunnels", "loopbacks", "routing", "poe", "sensors", "totals", "ts", "health", "stp", "conn"}
+        {"backplane", "system", "ports", "vpn_tunnels", "loopbacks", "routing", "physical_port_map", "poe", "sensors", "totals", "ts", "health", "stp", "conn"}
     )
 
     def __init__(self, coordinator: BackplaneCoordinator) -> None:
@@ -208,6 +208,7 @@ class BackplaneMapSensor(BackplaneEntity, SensorEntity):
             "vpn_tunnels": data.get("vpn_tunnels", []),
             "loopbacks": data.get("loopbacks", []),
             "routing": data.get("routing", {}),
+            "physical_port_map": data.get("physical_port_map", {}),
             "poe": data["poe"],
             "sensors": data["sensors"],
             "totals": data["totals"],

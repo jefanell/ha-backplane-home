@@ -342,4 +342,36 @@ class FmcRoutesClient:
         )
         if not output.strip():
             raise FmcApiError("FMC returned an empty `show route all` result")
-        return parse_show_route(output)
+        result = parse_show_route(output)
+        # FMC knows the physical interface name (Ethernet1/x) and its
+        # configured interface nameif (ifname). FTD's SNMP agent often
+        # reports only the latter, so pass this map to the faceplate for
+        # correct per-port link/activity indicators.
+        interfaces_path = self._api_path(
+            f"/api/fmc_config/v1/domain/{quote(domain_uuid, safe='')}/devices/"
+            f"devicerecords/{quote(ftd_id, safe='')}/physicalinterfaces"
+        )
+        try:
+            interface_payload, _ = await self._request(
+                "GET",
+                interfaces_path,
+                token=token,
+                params={"offset": "0", "limit": "100", "expanded": "true"},
+            )
+            interface_items = interface_payload.get("items", [])
+            port_map: dict[str, str] = {}
+            if isinstance(interface_items, list):
+                for interface in interface_items:
+                    if not isinstance(interface, dict):
+                        continue
+                    hardware_name = str(interface.get("name") or "")
+                    logical_name = str(interface.get("ifname") or "").strip()
+                    physical_match = re.fullmatch(r"Ethernet1/(\d+)", hardware_name, re.IGNORECASE)
+                    if physical_match and logical_name:
+                        port_map[physical_match.group(1)] = logical_name
+            result["physical_port_map"] = port_map
+        except FmcApiError:
+            # Interface mapping is supplemental. A transient/unsupported
+            # endpoint must not make working route data disappear.
+            result["physical_port_map"] = {}
+        return result

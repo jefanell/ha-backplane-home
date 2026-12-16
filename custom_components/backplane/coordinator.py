@@ -521,6 +521,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._stp_hist: deque[tuple[float, int]] = deque()
         self._fmc_route_last_poll = 0.0
         self._fmc_routing: dict[str, Any] | None = None
+        self._fmc_physical_port_map: dict[str, str] = {}
         self._fmc_route_lock = asyncio.Lock()
         # data volume per local day, persisted across restarts
         self._vol_store: Store[dict[str, Any]] = Store(
@@ -1304,6 +1305,9 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     device_id=settings["device_id"],
                     domain_id=settings["domain_id"],
                 )
+                self._fmc_physical_port_map = dict(
+                    self._fmc_routing.pop("physical_port_map", {})
+                )
                 self._fmc_routing["last_polled"] = dt_util.now().isoformat()
             except FmcApiError as err:
                 _LOGGER.warning("FMC route query failed for %s: %s", self.host, err)
@@ -1355,6 +1359,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.data and self.static is not None:
             updated = dict(self.data)
             updated["routing"] = self._routing_for_display(self.static.routing)
+            updated["physical_port_map"] = self._fmc_physical_port_map
             self.async_set_updated_data(updated)
         return self._fmc_routing or {}
 
@@ -1375,6 +1380,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._poll_fmc_routes()
             data = await self._poll(self.static)
             data["routing"] = self._routing_for_display(self.static.routing)
+            data["physical_port_map"] = self._fmc_physical_port_map
             return data
         except SnmpTimeout as err:
             raise UpdateFailed(f"No SNMP response from {self.host}") from err
