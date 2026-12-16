@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from collections import Counter
 from typing import Any
 from urllib.parse import quote
@@ -19,7 +20,9 @@ def api_key_from_entries(hass: Any) -> str:
     for entry in hass.config_entries.async_entries("meraki_dashboard"):
         for source in (entry.data, entry.options):
             for key in ("api_key", "apiKey", "meraki_api_key", "api_token", "token"):
-                value = source.get(key) if isinstance(source, dict) else None
+                # Home Assistant exposes config-entry data as an immutable
+                # MappingProxyType, not necessarily a plain dict.
+                value = source.get(key) if isinstance(source, Mapping) else None
                 if isinstance(value, str) and value.strip():
                     return value.strip()
     return ""
