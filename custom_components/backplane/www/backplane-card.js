@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.8";
+const BP_VERSION = "0.10.9";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -556,11 +556,12 @@ class BackplaneCard extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot || !this._hass) return;
+    const frontOnly = !!this._config.front_panel_only;
     const sections = this._items.map((item) => this._renderSwitch(item)).join("");
     const topo = this._config.topology === false ? "" : this._renderTopology();
-    const frontOnly = !!this._config.front_panel_only;
-    const frontStyle = frontOnly ? `.front-only .sw { margin:0; padding:14px 0; border:0; } .front-only .sw + .sw { border-top:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); } .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; } .front-only .panel { margin:0; }` : "";
-    this.shadowRoot.innerHTML = `<style>${STYLE}${frontStyle}</style><ha-card class="${frontOnly ? "front-only" : ""}" style="${esc(appearanceVars(this._config))}">${topo}${sections}</ha-card>`;
+    const frontStyle = frontOnly ? `.front-only .front-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); gap:12px; align-items:start; } .front-only .sw { min-width:0; margin:0; padding:12px; border:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); border-radius:10px; } .front-only .sw.wide { grid-column:1/-1; } .front-only .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .front-only .panel { margin:0; } .front-only .panel svg { display:block; margin:0; }` : "";
+    const content = frontOnly ? `<div class="front-panels">${sections}</div>` : sections;
+    this.shadowRoot.innerHTML = `<style>${STYLE}${frontStyle}</style><ha-card class="${frontOnly ? "front-only" : ""}" style="${esc(appearanceVars(this._config))}">${topo}${content}</ha-card>`;
   }
 
   _deviceName(item) {
@@ -699,7 +700,8 @@ class BackplaneCard extends HTMLElement {
     const selected = this._selected[item.entity];
     if (this._config.front_panel_only) {
       const svg = this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
-      return `<div class="sw faceplate"><div class="face-title">${esc(title)}</div><div class="panel">${svg}</div></div>`;
+      const wide = eth.length > 24 ? " wide" : "";
+      return `<div class="sw faceplate${wide}"><div class="face-title">${esc(title)}</div><div class="panel">${svg}</div></div>`;
     }
     const smallDevice = isMx75(sys) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = this._narrow && !smallDevice
@@ -1119,7 +1121,7 @@ class BackplaneCard extends HTMLElement {
       : null;
     const maxWidth = frontScale != null ? Math.round(width * frontScale) : Math.round(width * (compact ? 2.6 : 1.25));
     const sizing = frontScale != null
-      ? `width:${maxWidth}px;height:${Math.round(height * frontScale)}px;max-width:${maxWidth}px;`
+      ? `width:${maxWidth}px;height:auto;max-width:min(${maxWidth}px,100%);`
       : `max-width:${maxWidth}px;${compact ? "margin-top:8px" : ""}`;
     return `<svg style="${sizing}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">${parts.join("")}</svg>`;
   }

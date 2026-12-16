@@ -360,7 +360,7 @@ entities:
 | `order` (per entity) | number each device to choose its position below the diagram; lower numbers appear first, unnumbered devices follow in their configured order |
 | `sfp_ports` | number of SFP ports at the end (auto: 4 for 28/52-port switches) |
 | `topology` | `false` hides the link diagram between devices |
-| `front_panel_only` | `true` shows only scaled front panels and device names, hiding health, traffic, PoE, other measured interfaces, and detail sections |
+| `front_panel_only` | `true` shows only proportionally scaled front panels and device names, hides health, traffic, PoE, other measured interfaces, and detail sections, and groups smaller faceplates side by side when space allows |
 | `style` | Cisco Cloud Control (default; existing `gold` style values remain supported), `theme` (follows your Home Assistant theme: card background, border, radius, shadow and primary colour) or `minimal` (no frame, no glow) |
 | `accent_color` | colour for titles, chips, frame and panel outline, e.g. `"#00bceb"` or `var(--primary-color)` |
 | `glow` | `none`, `soft`, `normal` or `strong` (`false` = `none`) |
