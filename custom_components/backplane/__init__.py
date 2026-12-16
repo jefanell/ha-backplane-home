@@ -8,7 +8,11 @@ from pathlib import Path
 
 import voluptuous as vol
 
-from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.frontend import (
+    DATA_EXTRA_MODULE_URL,
+    add_extra_js_url,
+    remove_extra_js_url,
+)
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import CONF_HOST, Platform
@@ -39,7 +43,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(URL_BASE, str(www), cache_headers=False)]
     )
-    add_extra_js_url(hass, f"{URL_BASE}/{CARD_FILENAME}?v={VERSION}")
+    card_url_prefix = f"{URL_BASE}/{CARD_FILENAME}?v="
+    # Versioned URLs accumulate in Home Assistant's extra module registry.
+    # Since the card guards customElements.define(), an older URL loaded first
+    # would otherwise keep the previous implementation active after upgrades.
+    for registered_url in tuple(hass.data.get(DATA_EXTRA_MODULE_URL, ())):
+        if registered_url.startswith(card_url_prefix):
+            remove_extra_js_url(hass, registered_url)
+    add_extra_js_url(hass, f"{card_url_prefix}{VERSION}")
     ignored_store: Store[dict[str, list[str]]] = Store(hass, 1, f"{DOMAIN}.ignored_neighbors")
     ignored_data = await ignored_store.async_load() or {}
     manual_store: Store[dict[str, list[dict[str, str]]]] = Store(hass, 1, f"{DOMAIN}.manual_links")
