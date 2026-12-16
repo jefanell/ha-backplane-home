@@ -118,6 +118,7 @@ from .config_flow import build_client
 from .health import evaluate
 from .mibs import (
     MikrotikOptic,
+    ent_physical_model,
     cdp_ipv4,
     cdp_is_switch,
     lldp_chassis_name,
@@ -362,15 +363,15 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             values[IF_IN_ERRORS + (index,)] = 0
             values[IF_OUT_ERRORS + (index,)] = 0
 
-    async def _detect_cages(self, info: StaticInfo) -> None:
+    def _detect_cages(
+        self,
+        info: StaticInfo,
+        classes: dict[Oid, Any],
+        descrs: dict[Oid, Any],
+    ) -> None:
         """Mark SFP/SFP+ cages that a line card describes ("48 GE + 2 XE + 2 GE")."""
-        try:
-            classes = await self.client.walk(ENT_PHYS_CLASS)
-            modules = [k for k, v in classes.items() if v == ENT_CLASS_MODULE]
-            if not modules:
-                return
-            descrs = await self.client.walk(ENT_PHYS_DESCR)
-        except SnmpError:
+        modules = [k for k, v in classes.items() if v == ENT_CLASS_MODULE]
+        if not modules:
             return
         eth = sorted(i for i, p in info.ports.items() if p["kind"] == "eth")
         for key in modules:
@@ -508,8 +509,26 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
 
         await self._apply_port_script(info, names, aliases, types)
+        # ENTITY-MIB hardware descriptions identify the chassis independently
+        # of sysDescr, which often reports only the operating-system image.
+        # Use the chassis class, not a hard-coded entPhysicalIndex (which is
+        # vendor/platform-specific, e.g. index 1000 on some Catalyst models).
+        entity_classes: dict[Oid, Any] = {}
+        entity_descriptions: dict[Oid, Any] = {}
+        try:
+            entity_classes = await client.walk(ENT_PHYS_CLASS)
+        except SnmpError as err:
+            _LOGGER.debug("ENTITY-MIB class table not readable on %s: %s", self.host, err)
+        try:
+            entity_descriptions = await client.walk(ENT_PHYS_DESCR)
+        except SnmpError as err:
+            _LOGGER.debug("ENTITY-MIB description table not readable on %s: %s", self.host, err)
+        hardware_model = ent_physical_model(entity_classes, entity_descriptions)
+        if hardware_model:
+            info.model = hardware_model
+
         if not info.ext_order:
-            await self._detect_cages(info)
+            self._detect_cages(info, entity_classes, entity_descriptions)
 
         # trunk membership via ifStackTable (higher = trunk, lower = member)
         stack = await client.walk(IF_STACK_STATUS)

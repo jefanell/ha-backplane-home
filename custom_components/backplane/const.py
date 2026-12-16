@@ -99,6 +99,7 @@ LLDP_REM_PORT_ID = (1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 7)
 # ENTITY-MIB: module descriptions reveal how many front ports are cages
 ENT_PHYS_DESCR = (1, 3, 6, 1, 2, 1, 47, 1, 1, 1, 1, 2)
 ENT_PHYS_CLASS = (1, 3, 6, 1, 2, 1, 47, 1, 1, 1, 1, 5)
+ENT_CLASS_CHASSIS = 3
 ENT_CLASS_MODULE = 9
 LLDP_REM_PORT_DESC = (1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 8)
 LLDP_REM_SYS_NAME = (1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 9)

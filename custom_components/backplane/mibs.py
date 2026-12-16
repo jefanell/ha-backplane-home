@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .const import (
+    ENT_CLASS_CHASSIS,
+    ENT_CLASS_MODULE,
     LLDP_CAP_BRIDGE,
     LLDP_CAP_ROUTER,
     LLDP_CAP_TELEPHONE,
@@ -22,6 +24,64 @@ _OPTICAL_TX_POWER = 9
 _OPTICAL_RX_POWER = 10
 _OPTICAL_MODULE_PRESENT = 13
 _OPTICAL_PART_NUMBER = 14
+
+_ENTITY_MODEL_PATTERNS = (
+    re.compile(r"\b(?:WS-)?C\d{4,5}[A-Z0-9]*(?:-[A-Z0-9]+)*\b", re.IGNORECASE),
+    re.compile(r"\bMS\d{3,4}-[A-Z0-9-]+\b", re.IGNORECASE),
+    re.compile(r"\bM[RX]\d{2,3}[A-Z0-9-]*\b", re.IGNORECASE),
+)
+
+
+def ent_physical_model(
+    classes: dict[tuple[int, ...], Any], descriptions: dict[tuple[int, ...], Any],
+) -> str | None:
+    """Return the chassis hardware model from ENTITY-MIB physical rows.
+
+    Physical indexes are vendor-specific, so identify chassis rows by
+    entPhysicalClass rather than assuming a fixed index such as 1000.
+    Prefer a recognized model token from a chassis description; fall back to
+    a useful chassis description when a vendor uses another model format.
+    """
+    rows = [
+        (suffix, _entity_text(value))
+        for suffix, value in descriptions.items()
+        if _entity_text(value)
+    ]
+    if not rows:
+        return None
+
+    chassis = [(suffix, descr) for suffix, descr in rows if classes.get(suffix) == ENT_CLASS_CHASSIS]
+    # Some agents expose descriptions but omit entPhysicalClass. In that
+    # case, allow model-token matching across the table while filtering out
+    # common module and power-supply part numbers that resemble chassis PIDs.
+    candidates = chassis or [
+        (suffix, descr)
+        for suffix, descr in rows
+        if classes.get(suffix) != ENT_CLASS_MODULE
+        and not re.search(r"\b(?:NM-|PWR-|SFP-|GLC-|MA-MOD-|C3KX-PWR-)", descr, re.IGNORECASE)
+    ]
+    for _, descr in candidates:
+        for pattern in _ENTITY_MODEL_PATTERNS:
+            match = pattern.search(descr)
+            if match:
+                return match.group(0)
+
+    for _, descr in chassis:
+        cleaned = " ".join(descr.split()).strip()
+        if not cleaned or len(cleaned) > 80:
+            continue
+        if re.search(r"\b(?:software|stack|switch|chassis)\b", cleaned, re.IGNORECASE):
+            continue
+        if re.fullmatch(r"c\d{2,4}xx[a-z0-9-]*", cleaned, re.IGNORECASE):
+            continue
+        return cleaned
+    return None
+
+
+def _entity_text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip("\x00 ")
+    return str(value or "").strip()
 
 
 def lldp_ipv4(suffix: tuple[int, ...]) -> str | None:

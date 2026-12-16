@@ -655,7 +655,7 @@ class BackplaneCard extends HTMLElement {
         : { ...named, bp_label: `LAN ${number - 3}` };
     });
     const allEth = ports.filter((p) => p.k === "eth");
-    const physical = this._physicalPorts(sys, allEth);
+    const physical = this._physicalPorts(sys, allEth, item);
     const eth = physical.front;
     const otherMeasured = physical.other;
     const lags = ports.filter((p) => p.k === "lag");
@@ -787,7 +787,8 @@ class BackplaneCard extends HTMLElement {
     </div></div>`;
   }
 
-  _physicalPorts(sys, ports) {
+  _physicalPorts(sys, ports, item = {}) {
+    const identity = `${sys.name || ""} ${sys.model || ""} ${sys.descr || ""} ${item.name || ""} ${item.model || ""} ${item.descr || ""}`;
     // The MX75's rear port panel is WAN1 (1GbE SFP), WAN2-3 (RJ45),
     // followed by ten dedicated LAN RJ45 ports (LAN1-10).
     if (isMx75(sys)) {
@@ -817,7 +818,7 @@ class BackplaneCard extends HTMLElement {
     }
     // The MS390-48UX inventory identifies 48 access ports plus an
     // MA-MOD-8X10G module, whose eight cages use Te1/1/1-8 interface names.
-    if (/ms390-48ux/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
+    if (/ms390-48ux/i.test(identity)) {
       const copper = ports.filter((p) =>
         /^(?:Gi|GigabitEthernet|Te|TenGigabitEthernet|Tw|Twe|TwentyFiveGigE)1\/0\/(?:[1-9]|[1-3]\d|4[0-8])$/i.test(p.n),
       ).map((p) => ({ ...p, bp_copper: true }))
@@ -830,10 +831,27 @@ class BackplaneCard extends HTMLElement {
         return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
       }
     }
+    // The C9200CX-8UXG-2X has four mGig RJ45 downlinks followed by four
+    // 1G RJ45 downlinks, then two SFP+ uplinks. IOS names the copper
+    // mGig ports Te1/0/5-8, so force them to render as copper jacks.
+    if (/c9200cx-8uxg-2x/i.test(identity)) {
+      const multig = ports.filter((p) => /^(?:Te|TenGigabitEthernet)1\/0\/[5-8]$/i.test(p.n))
+        .map((p) => ({ ...p, bp_copper: true }))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const oneGig = ports.filter((p) => /^(?:Gi|GigabitEthernet)1\/0\/[1-4]$/i.test(p.n))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const uplinks = ports.filter((p) => /^(?:Te|TenGigabitEthernet)1\/1\/[1-2]$/i.test(p.n))
+        .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
+      const front = [...multig, ...oneGig, ...uplinks];
+      if (multig.length === 4 && oneGig.length === 4) {
+        const frontIds = new Set(front.map((p) => p.i));
+        return { front, other: ports.filter((p) => !frontIds.has(p.i) && p.up) };
+      }
+    }
     // The C9200CX-12P/T-2X2G has a 12-port downlink bank, separate 1G
     // copper uplinks, and two fixed 10G SFP+ cages. The 12T has a third
     // copper PD uplink; preserve that distinct group if IOS reports it.
-    if (/c9200cx-12[pt]-2x2g/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
+    if (/c9200cx-12[pt]-2x2g/i.test(identity)) {
       const access = ports.filter((p) =>
         /^(?:Gi|GigabitEthernet)1\/0\/(?:[1-9]|1[0-2])$/i.test(p.n),
       ).sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
@@ -853,7 +871,7 @@ class BackplaneCard extends HTMLElement {
       }
     }
     // The WS-C3560CPD-8PT-S has eight PoE downlinks and two copper uplinks.
-    if (/ws-c3560cpd-8pt-s/i.test(`${sys.name || ""} ${sys.model || ""} ${sys.descr || ""}`)) {
+    if (/ws-c3560cpd-8pt-s/i.test(identity)) {
       const front = ports.filter((p) => /^(?:Gi|GigabitEthernet)(?:0\/[1-9]|0\/10|1\/0\/(?:[1-9]|10))$/i.test(p.n))
         .sort((a, b) => Number(a.n.match(/\d+$/)?.[0] || 0) - Number(b.n.match(/\d+$/)?.[0] || 0));
       if (front.length >= 8) {
@@ -882,9 +900,13 @@ class BackplaneCard extends HTMLElement {
     }
     // device describes its own front panel (bp-ports): one row in that order
     if (row) return { copper: eth, fiber: [] };
-    const is9200cx12 = /c9200cx-12[pt]-2x2g/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`);
-    const is3560cpd = /ws-c3560cpd-8pt-s/i.test(`${sys.name || item.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""}`);
-    const modelGroups = is9200cx12
+    const identity = `${sys.name || ""} ${sys.model || item.model || ""} ${sys.descr || item.descr || ""} ${item.name || ""} ${item.model || ""} ${item.descr || ""}`;
+    const is9200cx12 = /c9200cx-12[pt]-2x2g/i.test(identity);
+    const is9200cx8uxg = /c9200cx-8uxg-2x/i.test(identity);
+    const is3560cpd = /ws-c3560cpd-8pt-s/i.test(identity);
+    const modelGroups = is9200cx8uxg
+      ? { groupBreaks: [4] }
+      : is9200cx12
       ? { groupBreaks: eth.some((p) => /^(?:Gi|GigabitEthernet)1\/1\/5$/i.test(p.n)) ? [12, 14] : [12] }
       : is3560cpd ? { groupBreaks: [8] }
       : {};
@@ -966,7 +988,7 @@ class BackplaneCard extends HTMLElement {
     const fiberFirst = !!portLayout.fiberFirst;
     const compact = part > 0;
     const fiberAll = fiber.length;
-    const single = isMx75(sys) || copper.length <= 8 || (row && copper.length <= 12);
+    const single = isMx75(sys) || (copper.length <= 8 && groupBreaks.length === 0) || (row && copper.length <= 12);
     if (compact && part !== 3) {
       const totalCols = Math.ceil(copper.length / 2);
       const split = Math.min(totalCols, Math.max(1, Math.ceil(totalCols / 2 / 6) * 6)) * 2;
