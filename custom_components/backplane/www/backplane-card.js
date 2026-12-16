@@ -2323,13 +2323,29 @@ function buildMapGraph(hass, config, manualLinks = []) {
   // Backplane. Connected networks identify directly attached peers; a
   // learned route links to the device advertising its next-hop address.
   const deviceNodes = [...nodes.values()].filter((node) => node.kind === "device");
+  const directAddress = (route) => /^(local|connected|local\/connected)$/i.test(route.protocol || "");
+  const deviceAddresses = new Map();
   const hostOwners = new Map();
   for (const dev of deviceNodes) {
-    for (const address of [dev.host, ...((dev.routing.routes || []).filter((route) => /^(local|connected)$/i.test(route.protocol || "") && /\/32$/.test(route.prefix || "")).map((route) => route.prefix.split("/")[0]))]) {
-      const ip = String(address || "").trim();
-      if (ipv4Num(ip) != null && !hostOwners.has(ip)) hostOwners.set(ip, dev.id);
+    const addresses = new Set([String(dev.host || "").trim()]);
+    for (const route of dev.routing.routes || []) {
+      if (directAddress(route) && /\/32$/.test(route.prefix || "")) {
+        addresses.add(String(route.prefix.split("/")[0] || "").trim());
+      }
+    }
+    addresses.delete("");
+    deviceAddresses.set(dev.id, addresses);
+    for (const ip of addresses) {
+      if (ipv4Num(ip) == null) continue;
+      const owners = hostOwners.get(ip) || new Set();
+      owners.add(dev.id);
+      hostOwners.set(ip, owners);
     }
   }
+  const hostOwner = (ip) => {
+    const owners = hostOwners.get(String(ip || "").trim());
+    return owners?.size === 1 ? [...owners][0] : null;
+  };
   const routedEdge = (from, to, label) => {
     if (!from || !to || from === to) return;
     const key = edgeKey(from, to);
@@ -2344,13 +2360,14 @@ function buildMapGraph(hass, config, manualLinks = []) {
     const routes = Array.isArray(source.routing.routes) ? source.routing.routes : [];
     for (const route of routes) {
       const nextHop = String(route.next_hop || "").trim();
-      const peer = hostOwners.get(nextHop);
+      const peer = hostOwner(nextHop);
       if (peer) routedEdge(source.id, peer, [route.prefix, route.protocol].filter(Boolean).join(" · "));
     }
     const connected = routes.filter((route) => /^(connected|local\/connected)$/i.test(route.protocol || "") && ipv4Cidr(route.prefix));
     for (const route of connected) {
       for (const peer of deviceNodes) {
-        if (peer.id !== source.id && inIpv4Cidr(peer.host, route.prefix)) {
+        const peerAddresses = deviceAddresses.get(peer.id) || new Set([peer.host]);
+        if (peer.id !== source.id && [...peerAddresses].some((address) => inIpv4Cidr(address, route.prefix))) {
           routedEdge(source.id, peer.id, `${route.prefix} · connected`);
         }
       }
