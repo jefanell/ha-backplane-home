@@ -1300,7 +1300,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 self._fmc_routing = await client.get_routes(
                     host=self.host,
-                    name=self.static.name or self.config_entry.title,
+                    name=[self.static.name or "", self.config_entry.title],
                     device_id=settings["device_id"],
                     domain_id=settings["domain_id"],
                 )

@@ -243,15 +243,31 @@ class FmcRoutesClient:
         return token, domain_uuid
 
     @staticmethod
-    def _device_matches(device: dict[str, Any], host: str, name: str) -> bool:
+    def _device_matches(device: dict[str, Any], host: str, name: str | list[str]) -> bool:
         addresses = {
             str(device.get(key, "")).strip().lower()
-            for key in ("managementIp", "ipAddress", "hostName", "name")
+            for key in (
+                "managementIp",
+                "managementIP",
+                "managementIpAddress",
+                "ipAddress",
+                "hostName",
+                "hostname",
+                "name",
+            )
+            if device.get(key)
         }
-        return host.strip().lower() in addresses or (name and name.strip().lower() in addresses)
+        names = [name] if isinstance(name, str) else name
+        aliases = {value.strip().lower() for value in names if value and value.strip()}
+        return host.strip().lower() in addresses or bool(aliases & addresses)
 
     async def _device_id(
-        self, token: str, domain_uuid: str, host: str, name: str, manual_id: str = ""
+        self,
+        token: str,
+        domain_uuid: str,
+        host: str,
+        name: str | list[str],
+        manual_id: str = "",
     ) -> str:
         if manual_id:
             return manual_id
@@ -278,7 +294,7 @@ class FmcRoutesClient:
         self,
         *,
         host: str,
-        name: str,
+        name: str | list[str],
         device_id: str = "",
         domain_id: str = "",
     ) -> dict[str, Any]:
@@ -290,13 +306,14 @@ class FmcRoutesClient:
             f"/api/fmc_config/v1/domain/{quote(domain_uuid, safe='')}/devices/"
             f"devicerecords/{quote(ftd_id, safe='')}/operational/commands"
         )
+        argument_parameter = "parameters" if self._auth_mode == "cloud" else "parameter"
         payload, _ = await self._request(
             "GET",
             path,
             token=token,
-            # FMC's REST API calls the free-form arguments `parameter`
-            # (singular); FTD interprets `all` as all active VRFs.
-            params={"command": "show route", "parameter": "all"},
+            # The on-prem FMC API calls this `parameter`; cdFMC's API schema
+            # uses `parameters`. FTD interprets `all` as all active VRFs.
+            params={"command": "show route", argument_parameter: "all"},
         )
         items = payload.get("items", [])
         if not isinstance(items, list) or not items:
