@@ -2,7 +2,8 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.7";
+const BP_VERSION = "0.10.8";
+const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
   [100000, "#f5f5f5", "100G"],
@@ -355,6 +356,7 @@ class BackplaneCard extends HTMLElement {
     this._portHistory = {};
     this._signature = "";
     this._narrow = false;
+    this._frontPanelWidth = 0;
   }
 
   connectedCallback() {
@@ -362,7 +364,9 @@ class BackplaneCard extends HTMLElement {
       this._resize = new ResizeObserver((entries) => {
         const width = entries[0].contentRect.width;
         const narrow = width > 0 && width < 620;
-        if (narrow !== this._narrow) {
+        const frontWidthChanged = this._config && this._config.front_panel_only && Math.abs(width - this._frontPanelWidth) > 2;
+        if (frontWidthChanged) this._frontPanelWidth = width;
+        if (narrow !== this._narrow || frontWidthChanged) {
           this._narrow = narrow;
           this._render();
         }
@@ -554,7 +558,9 @@ class BackplaneCard extends HTMLElement {
     if (!this.shadowRoot || !this._hass) return;
     const sections = this._items.map((item) => this._renderSwitch(item)).join("");
     const topo = this._config.topology === false ? "" : this._renderTopology();
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card style="${esc(appearanceVars(this._config))}">${topo}${sections}</ha-card>`;
+    const frontOnly = !!this._config.front_panel_only;
+    const frontStyle = frontOnly ? `.front-only .sw { margin:0; padding:14px 0; border:0; } .front-only .sw + .sw { border-top:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); } .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; } .front-only .panel { margin:0; }` : "";
+    this.shadowRoot.innerHTML = `<style>${STYLE}${frontStyle}</style><ha-card class="${frontOnly ? "front-only" : ""}" style="${esc(appearanceVars(this._config))}">${topo}${sections}</ha-card>`;
   }
 
   _deviceName(item) {
@@ -691,6 +697,10 @@ class BackplaneCard extends HTMLElement {
     ].join("");
 
     const selected = this._selected[item.entity];
+    if (this._config.front_panel_only) {
+      const svg = this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
+      return `<div class="sw faceplate"><div class="face-title">${esc(title)}</div><div class="panel">${svg}</div></div>`;
+    }
     const smallDevice = isMx75(sys) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = this._narrow && !smallDevice
       ? this._renderStacked(item, sys, eth, lagColor, selected, a.sensors || [], poe)
@@ -1000,7 +1010,7 @@ class BackplaneCard extends HTMLElement {
       ["PWR", sensorColor("power") || "#69f0ae"],
       ["FAN", sensorColor("fan")],
       ["PoE", poe ? (poe.on ? "#ffb300" : "#555") : null],
-    ].filter((led) => led[1] && !compact);
+    ].filter((led) => led[1] && !compact && !(this._config && this._config.front_panel_only && led[0] === "PoE"));
     leds.forEach(([label, color], i) => {
       const y = ledTop + i * 16;
       parts.push(
@@ -1013,16 +1023,17 @@ class BackplaneCard extends HTMLElement {
       const up = port.up;
       const color = up ? speedColor(port.spd) : port.adm ? "#3a3a3a" : "#7a2a2a";
       const util = up && port.spd ? Math.max(port.in, port.out) / (port.spd * 1e6) : 0;
-      const utilWidth = up ? Math.max(util > 0 ? 2 : 0, Math.min(1, Math.sqrt(util)) * (PW - 8)) : 0;
-      const blink = up ? blinkDuration(Math.max(port.in, port.out)) : null;
+      const frontOnly = !!(this._config && this._config.front_panel_only);
+      const utilWidth = up && !frontOnly ? Math.max(util > 0 ? 2 : 0, Math.min(1, Math.sqrt(util)) * (PW - 8)) : 0;
+      const blink = up && !frontOnly ? blinkDuration(Math.max(port.in, port.out)) : null;
       const poeOn = port.poe === "delivering";
       const isSel = selected === port.i;
       const lag = port.lag ? lagColor[port.lag] : null;
       const tip = [
         `Port ${port.n}${port.a ? ` (${port.a})` : ""}`,
         up ? speedLabel(port.spd) : port.adm ? "no link" : "disabled",
-        up ? `in ${fmtRate(port.in)} / out ${fmtRate(port.out)}` : "",
-        port.pw ? `PoE ${port.pw} W` : poeOn ? "PoE on" : "",
+        !frontOnly && up ? `in ${fmtRate(port.in)} / out ${fmtRate(port.out)}` : "",
+        !frontOnly && (port.pw ? `PoE ${port.pw} W` : poeOn ? "PoE on" : ""),
         port.lag ? `trunk ${port.lag}` : "",
         port.vlan != null ? `VLAN ${port.vlan}${port.tag && port.tag.length ? ` + tagged ${port.tag.join(", ")}` : ""}` : "",
         port.nb ? `LLDP: ${port.nb.name || ""} ${port.nb.port ? `(${port.nb.port})` : ""}` : "",
@@ -1045,7 +1056,7 @@ class BackplaneCard extends HTMLElement {
       const utilBar = utilWidth
         ? `<rect x="4" y="${PH - 5}" width="${utilWidth.toFixed(1)}" height="2.6" rx="1" fill="${color}" opacity=".9"/>`
         : "";
-      const bolt = poeOn
+      const bolt = poeOn && !frontOnly
         ? `<path class="poebolt" d="M${PW / 2 + 1} 12 l-5 8 h4 l-2 7 l6 -9 h-4 z" fill="#ffb300"/>`
         : "";
       const ring = lag
@@ -1103,8 +1114,14 @@ class BackplaneCard extends HTMLElement {
       );
     }
     if (bare) return { defs, inner: parts.join(""), width, height };
-    const maxWidth = Math.round(width * (compact ? 2.6 : 1.25));
-    return `<svg style="max-width:${maxWidth}px;${compact ? "margin-top:8px" : ""}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">${parts.join("")}</svg>`;
+    const frontScale = this._config && this._config.front_panel_only
+      ? Math.min(1, Math.max(0.15, ((this._frontPanelWidth || 1120) - 44) / FRONT_PANEL_REFERENCE_WIDTH))
+      : null;
+    const maxWidth = frontScale != null ? Math.round(width * frontScale) : Math.round(width * (compact ? 2.6 : 1.25));
+    const sizing = frontScale != null
+      ? `width:${maxWidth}px;height:${Math.round(height * frontScale)}px;max-width:${maxWidth}px;`
+      : `max-width:${maxWidth}px;${compact ? "margin-top:8px" : ""}`;
+    return `<svg style="${sizing}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">${parts.join("")}</svg>`;
   }
 
   _renderSpark(hist) {
@@ -1312,6 +1329,7 @@ class BackplaneCardEditor extends HTMLElement {
           ordering: "Switch card order",
           sfp_ports: "SFP ports at the end (empty = auto)",
           topology: "Show topology links",
+          front_panel_only: "Front panels only (hide stats and details)",
           appearance: "Appearance",
           style: "Style",
           accent_color: "Accent colour (e.g. #00bceb, var(--primary-color))",
@@ -1343,6 +1361,7 @@ class BackplaneCardEditor extends HTMLElement {
       ordering: "Switch card order",
       sfp_ports: "SFP ports at the end (empty = auto)",
       topology: "Show topology links",
+      front_panel_only: "Front panels only (hide stats and details)",
       appearance: "Appearance",
       style: "Style",
       accent_color: "Accent colour (e.g. #00bceb, var(--primary-color))",
@@ -1361,6 +1380,7 @@ class BackplaneCardEditor extends HTMLElement {
       ...(orderSchema.length ? [{ name: "ordering", type: "expandable", flatten: true, icon: "mdi:sort-numeric-ascending", schema: orderSchema }] : []),
       { name: "sfp_ports", selector: { number: { min: 0, max: 8, mode: "box" } } },
       { name: "topology", selector: { boolean: {} } },
+      { name: "front_panel_only", selector: { boolean: {} } },
       {
         name: "appearance",
         type: "expandable",
@@ -1411,6 +1431,7 @@ class BackplaneCardEditor extends HTMLElement {
       entities: list.map((e) => (typeof e === "string" ? e : e.entity)),
       sfp_ports: this._config.sfp_ports,
       topology: this._config.topology !== false,
+      front_panel_only: !!this._config.front_panel_only,
       style: this._config.style || "gold",
       glow: typeof this._config.glow === "string" ? this._config.glow : this._config.glow === false ? "none" : "",
     };
@@ -1445,6 +1466,8 @@ class BackplaneCardEditor extends HTMLElement {
     else config.sfp_ports = Number(value.sfp_ports);
     if (value.topology === false) config.topology = false;
     else delete config.topology;
+    if (value.front_panel_only) config.front_panel_only = true;
+    else delete config.front_panel_only;
     for (const key of APPEARANCE_KEYS) {
       const v = value[key];
       if (v === undefined || v === null || v === "" || (key === "style" && v === "gold")) delete config[key];
