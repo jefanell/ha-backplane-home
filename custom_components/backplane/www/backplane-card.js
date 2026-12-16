@@ -2,7 +2,7 @@
  * Backplane card - live switch front panel for Home Assistant.
  * Served by the Backplane integration (custom_components/backplane).
  */
-const BP_VERSION = "0.10.22";
+const BP_VERSION = "0.10.23";
 const FRONT_PANEL_REFERENCE_WIDTH = 1800;
 
 const SPEED_COLORS = [
@@ -721,7 +721,7 @@ class BackplaneCard extends HTMLElement {
     const selected = this._selected[item.entity];
     if (this._config.front_panel_only) {
       const svg = firewall
-        ? this._renderFirewallPanel(firewall, eth, item)
+        ? this._renderFirewallPanel(firewall, eth, item, selected)
         : isMx67w(sys, item)
         ? this._renderMx67wPanel(eth, item)
         : isCisco2901(sys, item)
@@ -729,11 +729,18 @@ class BackplaneCard extends HTMLElement {
         : this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
       const wide = eth.length > 24 ? " wide" : "";
       const compact = compactFront ? " compact" : "";
-      return `<div class="sw faceplate${wide}${compact}"><div class="face-title">${esc(title)}</div><div class="chips">${chips}</div><div class="panel">${svg}</div></div>`;
+      const detail = selected != null
+        ? ports.some((p) => p.i === selected)
+          ? this._renderDetail(item, ports.find((p) => p.i === selected), lagColor)
+          : firewall && selected < 0
+          ? this._renderFirewallUnmonitoredDetail(item, selected, firewall)
+          : ""
+        : "";
+      return `<div class="sw faceplate${wide}${compact}"><div class="face-title">${esc(title)}</div><div class="chips">${chips}</div><div class="panel">${svg}</div>${detail}</div>`;
     }
     const smallDevice = isMx75(sys) || isMx67w(sys, item) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = firewall
-      ? this._renderFirewallPanel(firewall, eth, item)
+      ? this._renderFirewallPanel(firewall, eth, item, selected)
       : isMx67w(sys, item)
       ? this._renderMx67wPanel(eth, item)
       : isCisco2901(sys, item)
@@ -781,7 +788,11 @@ class BackplaneCard extends HTMLElement {
 
     const detail =
       selected != null
-        ? this._renderDetail(item, ports.find((p) => p.i === selected), lagColor)
+        ? ports.some((p) => p.i === selected)
+          ? this._renderDetail(item, ports.find((p) => p.i === selected), lagColor)
+          : firewall && selected < 0
+          ? this._renderFirewallUnmonitoredDetail(item, selected, firewall)
+          : ""
         : this._renderNeighbors(item, eth);
 
     return `
@@ -956,7 +967,7 @@ class BackplaneCard extends HTMLElement {
     return `<div class="box"><h4>Other measured interfaces <span>${ports.length} · not front-panel jacks</span></h4><div class="list">${rows}</div></div>`;
   }
 
-  _renderFirewallPanel(profile, ports, item = {}) {
+  _renderFirewallPanel(profile, ports, item = {}, selected = null) {
     // Cisco calls these connector-bearing faces the I/O or rear panel. The
     // decorative front faces of these desktop appliances have no ports/LEDs.
     // Keep visible air between physical connectors. The 1210 has two banks
@@ -977,37 +988,42 @@ class BackplaneCard extends HTMLElement {
       if (p && Number.isInteger(Number(port))) measured.set(Number(port), p);
     }
     const management = ports.find((p) => /^management$/i.test(p.n));
-    const portSlot = (label, x, fiber = false, measuredPort = null) => {
-      const p = measuredPort || measured.get(Number(label.match(/\d+$/)?.[0]));
+    const portSlot = (label, x, fiber = false, measuredPort = null, fallbackId = null) => {
+      const p = measuredPort ?? (fiber ? undefined : measured.get(Number(label.match(/\d+$/)?.[0])));
       const blink = p?.up ? blinkDuration(Math.max(p.in || 0, p.out || 0)) : null;
-      const lightColor = p?.up ? "#69f0ae" : "#59636a";
-      const title = p
-        ? `${label}: ${p.up ? "up" : "down"} · RX ${fmtRate(p.in || 0)} · TX ${fmtRate(p.out || 0)}`
-        : `${label}: no interface telemetry`;
-      const light = `<circle cx="${x + JACK_W / 2}" cy="96" r="3.5" fill="${lightColor}"${p?.up ? ` style="filter:drop-shadow(0 0 3px #69f0ae)${blink ? `;animation:bp-blink ${blink}s linear infinite` : ""}"` : ""}><title>${esc(title)}</title></circle>`;
-      return `<g>
+      const linkColor = p?.up ? speedColor(p.spd) : "#262626";
+      const activityColor = p?.up ? "#76ff03" : "#262626";
+      const status = p ? (p.up ? speedLabel(p.spd) : p.adm ? "no link" : "disabled") : "link telemetry unavailable";
+      const title = [`Port ${p?.n || label}${p?.a ? ` (${p.a})` : ""}`, status, p?.up ? `in ${fmtRate(p.in)} / out ${fmtRate(p.out)}` : ""].filter(Boolean).join("\n");
+      const portIndex = p ? p.i : fallbackId;
+      const isSelected = selected === portIndex;
+      const link = `<rect x="${x + 4}" y="53.5" width="9" height="3.2" rx="1" fill="${linkColor}"${p?.up ? ` style="filter:drop-shadow(0 0 3px ${linkColor})"` : ""}/>`;
+      const activity = `<rect class="act ${blink ? "on" : ""}" x="${x + JACK_W - 13}" y="53.5" width="9" height="3.2" rx="1" fill="${activityColor}" ${blink ? `style="--d:${blink}s"` : ""}/>`;
+      const disabledX = p && !p.adm ? `<path d="M${x + 12} 62l22 20m0-20L${x + 12} 82" stroke="#ff5252" stroke-width="1.6"/>` : "";
+      return `<g class="port ${isSelected ? "sel" : ""}" ${portIndex != null ? `data-port="${portIndex}" data-entity="${esc(item.entity)}"` : ""}>
+        <title>${esc(title)}</title>
         <text x="${x + JACK_W / 2}" y="42" text-anchor="middle" fill="#d8e0e4" font-size="10" font-weight="600">${esc(label)}</text>
-        <rect x="${x}" y="51" width="${JACK_W}" height="39" rx="3" fill="#070b0e" stroke="#52616a"/>
+        <rect class="body" x="${x}" y="51" width="${JACK_W}" height="39" rx="3" fill="#070b0e" stroke="${p?.up ? speedColor(p.spd) : "#444"}" stroke-width="1.4"${p?.up ? ` style="filter:drop-shadow(0 0 2px ${speedColor(p.spd)}66)"` : ""}/>
         ${fiber
           ? `<rect x="${x + 8}" y="59" width="30" height="20" rx="2" fill="#020405" stroke="#72818a"/><path d="M${x + 11} 63h24v12h-24z" fill="#17242b"/>`
           : `<path d="M${x + 6} 57h34v27H${x + 6}z" fill="#090d0f" stroke="#65737a"/><path d="M${x + 12} 77h22v4H${x + 12}z" fill="#738188"/>`}
-        ${light}
+        ${link}${activity}${disabledX}
       </g>`;
     };
     let x = LEFT;
     const dataPorts = [];
     for (let n = 1; n <= profile.copper; n += 1) {
       if (profile.copper > 4 && n === 5) x += GROUP_GAP;
-      dataPorts.push(portSlot(`Ethernet1/${n}`, x, false));
+      dataPorts.push(portSlot(`Ethernet1/${n}`, x, false, null, -n));
       x += PITCH;
     }
     for (let n = 1; n <= profile.sfp; n += 1) {
       x += profile.copper ? 8 : 0;
-      dataPorts.push(portSlot(`SFP ${profile.copper + n}`, x, true));
+      dataPorts.push(portSlot(`SFP ${profile.copper + n}`, x, true, null, -(100 + profile.copper + n)));
       x += PITCH;
     }
     x += 8;
-    dataPorts.push(portSlot("MGMT", x, false, management));
+    dataPorts.push(portSlot("MGMT", x, false, management, -200));
     return `<svg viewBox="0 0 ${W} ${H}" width="${W}px" style="max-width:min(${W}px,100%);height:auto;display:block;margin:8px auto 0" xmlns="http://www.w3.org/2000/svg" font-family="var(--primary-font-family, sans-serif)">
       <defs><linearGradient id="bp-fw-chassis" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--_bp-ch, #39434a)"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--_bp-ch, #39434a) 40%, #000)"/></linearGradient></defs>
       <rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="10" fill="url(#bp-fw-chassis)" style="stroke:color-mix(in srgb, var(--_bp-a, #00bceb) 55%, transparent)" stroke-width="1.5"/>
@@ -1021,6 +1037,13 @@ class BackplaneCard extends HTMLElement {
       ${dataPorts.join("")}
       <text x="${W - 22}" y="145" text-anchor="end" fill="#849197" font-size="8">Cisco hardware layout · connector side</text>
     </svg>`;
+  }
+
+  _renderFirewallUnmonitoredDetail(item, selected, profile) {
+    let label = "Management";
+    if (selected > -100) label = `Ethernet1/${-selected}`;
+    else if (selected > -200) label = `SFP ${-selected - 100}`;
+    return `<div class="box" style="flex-basis:100%"><h4>${esc(profile.model)} · ${esc(label)}<span class="close" data-close="1" data-entity="${esc(item.entity)}">close &times;</span></h4><div class="muted">No SNMP interface row is available for this physical jack, so link state and traffic counters cannot be reported.</div></div>`;
   }
 
   _renderMx67wPanel(ports, item = {}) {
@@ -1850,12 +1873,17 @@ class BackplaneRouteCard extends HTMLElement {
 
   setConfig(config) { this._config = config || {}; }
   set hass(hass) { this._hass = hass; this._render(); }
-  getCardSize() { return 3; }
+  getCardSize() { return this._config?.entity ? 2 : 5; }
 
   _render() {
     if (!this._hass) return;
+    const selected = this._config.entity
+      ? new Set([this._config.entity])
+      : Array.isArray(this._config.entities)
+      ? new Set(this._config.entities)
+      : null;
     const devices = Object.values(this._hass.states || {})
-      .filter((state) => state.attributes?.backplane && state.attributes?.routing?.supported)
+      .filter((state) => state.attributes?.backplane && (selected ? selected.has(state.entity_id) : state.attributes?.routing?.supported))
       .sort((a, b) => String(a.attributes.system?.name || a.attributes.friendly_name).localeCompare(String(b.attributes.system?.name || b.attributes.friendly_name)));
     const body = devices.length ? devices.map((state) => {
       const attrs = state.attributes;
@@ -1863,14 +1891,21 @@ class BackplaneRouteCard extends HTMLElement {
       const title = attrs.system?.name || attrs.friendly_name || state.entity_id;
       const protocols = Object.entries(route.by_protocol || {}).sort((a, b) => b[1] - a[1]);
       const badges = protocols.map(([name, count]) => `<span class="badge">${esc(name)} <b>${count}</b></span>`).join("");
-      const note = protocols.length ? "" : `<p class="muted">This device exposes a total count but not per-protocol route rows over SNMP.</p>`;
-      return `<section><header><strong>${esc(title)}</strong><span>${Number.isInteger(route.total) ? `${route.total} routes` : "Route total unavailable"}</span></header><div class="badges">${badges}</div>${note}</section>`;
-    }).join("") : `<p class="muted">No routing table data is exposed by the configured SNMP agents.</p>`;
+      const note = !route.supported
+        ? `<p class="muted">This SNMP agent does not expose route table data.</p>`
+        : protocols.length
+        ? ""
+        : `<p class="muted">This device exposes a total count but not per-protocol route rows over SNMP.</p>`;
+      return `<section><header><strong>${esc(title)}</strong><span>${Number.isInteger(route.total) ? `${route.total} routes` : "Route data unavailable"}</span></header><div class="badges">${badges}</div>${note}</section>`;
+    }).join("") : selected
+      ? `<p class="muted">The selected Backplane entity is not available.</p>`
+      : `<p class="muted">No routing table data is exposed by the configured SNMP agents.</p>`;
+    const heading = this._config.entity ? "" : `<h2>${esc(this._config.title || "Routing table counts")}</h2>`;
     this.shadowRoot.innerHTML = `<ha-card><style>
       ha-card{padding:16px}h2{margin:0 0 12px;font-size:var(--ha-font-size-l,20px)}section+section{border-top:1px solid var(--divider-color);margin-top:12px;padding-top:12px}
       header{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 8px}header strong{font-size:var(--ha-font-size-m,16px)}header span,.muted{color:var(--secondary-text-color);font-size:var(--ha-font-size-s,12px)}
       .badges{display:flex;flex-wrap:wrap;gap:6px}.badge{border:1px solid var(--divider-color);border-radius:999px;padding:4px 9px;font-size:var(--ha-font-size-s,12px)}.badge b{margin-left:4px}
-      </style><h2>${esc(this._config.title || "Routing table counts")}</h2>${body}</ha-card>`;
+      </style>${heading}${body}</ha-card>`;
   }
 }
 
