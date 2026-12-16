@@ -302,7 +302,7 @@ class MerakiRoutesClient:
         if not organization_id or not network_id:
             return []
         statuses = await self._get(
-            f"/organizations/{quote(organization_id, safe='')}/appliance/vpn/statuses?perPage=1000"
+            f"/organizations/{quote(organization_id, safe='')}/appliance/vpn/statuses?perPage=300"
         )
         if not isinstance(statuses, list):
             raise MerakiApiError("Meraki VPN status response is malformed")
