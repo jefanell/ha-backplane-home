@@ -559,7 +559,7 @@ class BackplaneCard extends HTMLElement {
     const frontOnly = !!this._config.front_panel_only;
     const sections = this._items.map((item) => this._renderSwitch(item)).join("");
     const topo = this._config.topology === false ? "" : this._renderTopology();
-    const frontStyle = frontOnly ? `.front-only .front-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); gap:12px; align-items:start; } .front-only .sw { min-width:0; margin:0; padding:12px; border:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); border-radius:10px; } .front-only .sw.wide { grid-column:1/-1; } .front-only .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .front-only .chips { justify-content:flex-start; margin:0 0 8px; } .front-only .panel { margin:0; } .front-only .panel svg { display:block; margin:0; }` : "";
+    const frontStyle = frontOnly ? `.front-only .front-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); gap:12px; align-items:start; } .front-only .sw { min-width:0; margin:0; padding:12px; border:1px solid color-mix(in srgb, var(--_bp-a) 25%, transparent); border-radius:10px; } .front-only .sw.wide { grid-column:1/-1; } .front-only .face-title { color:var(--_bp-a); font-size:14px; font-weight:600; margin:0 0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .front-only .chips { justify-content:flex-start; margin:0 0 8px; } .front-only .sw.compact .chips { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin; } .front-only .sw.compact .chip { flex:0 0 auto; font-size:10px; padding:2px 5px; } .front-only .panel { margin:0; } .front-only .panel svg { display:block; margin:0; }` : "";
     const content = frontOnly ? `<div class="front-panels">${sections}</div>` : sections;
     this.shadowRoot.innerHTML = `<style>${STYLE}${frontStyle}</style><ha-card class="${frontOnly ? "front-only" : ""}" style="${esc(appearanceVars(this._config))}">${topo}${content}</ha-card>`;
   }
@@ -675,22 +675,23 @@ class BackplaneCard extends HTMLElement {
     const vlanChip = hasVlans
       ? `<span class="chip tog ${vlanOn ? "on" : ""}" data-vlan="1" data-entity="${esc(item.entity)}">VLAN <b>${vlanOn ? "on" : vids.length}</b></span>`
       : "";
+    const compactFront = !!(this._config.front_panel_only && eth.length <= 24);
 
     const chips = offline
       ? [
           `<span class="chip bad">Offline <b style="color:#ff8a80">${esc(fmtDur(conn.down_now))}</b></span>`,
-          a.health ? `<span class="chip bad">Health <b style="color:#ff8a80">${esc(a.health.score)}</b></span>` : "",
+          !compactFront && a.health ? `<span class="chip bad">Health <b style="color:#ff8a80">${esc(a.health.score)}</b></span>` : "",
         ].join("")
       : [
-      `<span class="chip">Up <b>${esc(fmtUptime(sys.uptime))}</b></span>`,
+      !compactFront ? `<span class="chip">Up <b>${esc(fmtUptime(sys.uptime))}</b></span>` : "",
       sys.cpu != null ? `<span class="chip">CPU <b>${esc(sys.cpu)}%</b></span>` : "",
-      `<span class="chip">Ports <b>${esc(totals.up)}/${esc(totals.total)}</b></span>`,
+      !compactFront ? `<span class="chip">Ports <b>${esc(totals.up)}/${esc(totals.total)}</b></span>` : "",
       `<span class="chip">&darr; <b>${esc(fmtRate(totals.in))}</b> &uarr; <b>${esc(fmtRate(totals.out))}</b></span>`,
       totals.day_in != null
         ? `<span class="chip">Today <b>&darr;${esc(fmtBytes(totals.day_in))} &uarr;${esc(fmtBytes(totals.day_out))}</b></span>`
         : "",
       poe ? `<span class="chip">PoE <b>${esc(poe.used)}/${esc(poe.budget)} W</b></span>` : "",
-      a.health ? `<span class="chip ${a.health.grade === "critical" ? "bad" : ""}">Health <b style="color:${GRADE_COLORS[a.health.grade]}">${esc(a.health.score)}</b></span>` : "",
+      !compactFront && a.health ? `<span class="chip ${a.health.grade === "critical" ? "bad" : ""}">Health <b style="color:${GRADE_COLORS[a.health.grade]}">${esc(a.health.score)}</b></span>` : "",
       ...badSensors.map((s) => `<span class="chip bad">${esc(s.name)}: ${esc(s.status)}</span>`),
       conn.outages_24h ? `<span class="chip ${conn.down_24h >= 300 ? "bad" : ""}">Outages 24 h <b>${esc(conn.outages_24h)}</b></span>` : "",
       conn.path_drops_24h ? `<span class="chip" title="The device kept running (uptime unchanged), only the network path to it dropped">Path drops 24 h <b>${esc(conn.path_drops_24h)}</b></span>` : "",
@@ -701,7 +702,8 @@ class BackplaneCard extends HTMLElement {
     if (this._config.front_panel_only) {
       const svg = this._renderPanel(item, sys, eth, lagColor, selected, a.sensors || [], poe, 0);
       const wide = eth.length > 24 ? " wide" : "";
-      return `<div class="sw faceplate${wide}"><div class="face-title">${esc(title)}</div><div class="chips">${chips}</div><div class="panel">${svg}</div></div>`;
+      const compact = compactFront ? " compact" : "";
+      return `<div class="sw faceplate${wide}${compact}"><div class="face-title">${esc(title)}</div><div class="chips">${chips}</div><div class="panel">${svg}</div></div>`;
     }
     const smallDevice = isMx75(sys) || (sys.layout === "row" ? eth.length <= 12 : this._layout(item, eth, false, sys).copper.length <= 8);
     const svg = this._narrow && !smallDevice
