@@ -146,6 +146,7 @@ from .const import (
 from .config_flow import build_client
 from .health import evaluate
 from .fmc_routes import FmcApiError, FmcRoutesClient
+from .meraki_routes import MerakiApiError, MerakiRoutesClient, api_key_from_entries
 from .mibs import (
     MikrotikOptic,
     ent_physical_model,
@@ -523,6 +524,9 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._fmc_routing: dict[str, Any] | None = None
         self._fmc_physical_port_map: dict[str, str] = {}
         self._fmc_route_lock = asyncio.Lock()
+        self._meraki_route_last_poll = 0.0
+        self._meraki_routing: dict[str, Any] | None = None
+        self._meraki_route_lock = asyncio.Lock()
         # data volume per local day, persisted across restarts
         self._vol_store: Store[dict[str, Any]] = Store(
             hass, 1, f"{DOMAIN}.volume.{entry.entry_id}"
@@ -1278,6 +1282,46 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Whether this device has an FMC REST API connection configured."""
         return self._fmc_route_options() is not None
 
+    @property
+    def meraki_routes_enabled(self) -> bool:
+        """Whether this MX can use the already configured Meraki Dashboard API key."""
+        model = str(self.static.system.model if self.static else "")
+        return model.upper().startswith("MX") and bool(api_key_from_entries(self.hass))
+
+    async def _poll_meraki_routes(self, *, force: bool = False) -> None:
+        """Refresh MX connected VLANs and configured static routes from Meraki."""
+        if self.static is None or not str(self.static.system.model or "").upper().startswith("MX"):
+            return
+        api_key = api_key_from_entries(self.hass)
+        if not api_key:
+            return
+        async with self._meraki_route_lock:
+            now = time.monotonic()
+            if not force and now - self._meraki_route_last_poll < FMC_ROUTE_POLL_INTERVAL:
+                return
+            self._meraki_route_last_poll = now
+            client = MerakiRoutesClient(async_get_clientsession(self.hass), api_key)
+            try:
+                self._meraki_routing = await client.get_routes(host=self.host)
+                self._meraki_routing["last_polled"] = dt_util.now().isoformat()
+            except MerakiApiError as err:
+                _LOGGER.warning("Meraki route query failed for %s: %s", self.host, err)
+                if self._meraki_routing is None:
+                    self._meraki_routing = {
+                        "supported": True,
+                        "source": "Meraki Dashboard API · configured routes",
+                        "total": None,
+                        "by_protocol": {},
+                        "by_type": {},
+                        "by_vrf": {},
+                        "protocol_breakdown": False,
+                        "type_breakdown": False,
+                        "routes": [],
+                        "routes_truncated": False,
+                        "api_enabled": True,
+                    }
+                self._meraki_routing["api_error"] = str(err)
+
     async def _poll_fmc_routes(self, *, force: bool = False) -> None:
         """Refresh live FTD route data through the FMC show-command API."""
         settings = self._fmc_route_options()
@@ -1328,12 +1372,16 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._fmc_routing["api_error"] = str(err)
 
     def _routing_for_display(self, snmp_routing: dict[str, Any]) -> dict[str, Any]:
-        """Prefer the last FMC operational result when FMC is configured."""
-        if self._fmc_route_options() is None:
+        """Prefer live API data where configured, otherwise retain SNMP routes."""
+        if self._fmc_route_options() is not None:
+            result = self._fmc_routing
+        elif self.meraki_routes_enabled:
+            result = self._meraki_routing
+        else:
             return snmp_routing
-        routing = dict(self._fmc_routing or {})
+        routing = dict(result or {})
         routing["api_enabled"] = True
-        if self._fmc_routing is None:
+        if result is None:
             routing.update(
                 {
                     "supported": True,
@@ -1351,17 +1399,22 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_refresh_routes(self) -> dict[str, Any]:
         """Run an immediate API route refresh for the route-details button."""
-        if self._fmc_route_options() is None:
-            raise FmcApiError("Configure FMC URL and API credentials in this firewall's Backplane options")
         if self.static is None:
             await self.async_request_refresh()
-        await self._poll_fmc_routes(force=True)
+        if self._fmc_route_options() is not None:
+            await self._poll_fmc_routes(force=True)
+            result = self._fmc_routing or {}
+        elif self.meraki_routes_enabled:
+            await self._poll_meraki_routes(force=True)
+            result = self._meraki_routing or {}
+        else:
+            raise FmcApiError("No route API is available for this device")
         if self.data and self.static is not None:
             updated = dict(self.data)
             updated["routing"] = self._routing_for_display(self.static.routing)
             updated["physical_port_map"] = self._fmc_physical_port_map
             self.async_set_updated_data(updated)
-        return self._fmc_routing or {}
+        return result
 
     async def _update(self) -> dict[str, Any]:
         now_mono = time.monotonic()
@@ -1378,6 +1431,8 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._fdb_ts = now_mono
             if self.fmc_routes_enabled and self._fmc_route_last_poll == 0.0:
                 await self._poll_fmc_routes()
+            if self.meraki_routes_enabled and self._meraki_route_last_poll == 0.0:
+                await self._poll_meraki_routes()
             data = await self._poll(self.static)
             data["routing"] = self._routing_for_display(self.static.routing)
             data["physical_port_map"] = self._fmc_physical_port_map

@@ -1648,15 +1648,15 @@ class BackplaneCard extends HTMLElement {
       ? `<button class="routes-btn" data-show-routes="${esc(item.entity)}" ${routing.api_enabled ? `data-refresh-routes="${esc(item.entity)}"` : ""}>${this._routesOpen[item.entity] ? "Hide routes" : "Show routes"}</button>`
       : routing.api_enabled
         ? `<button class="routes-btn" data-show-routes="${esc(item.entity)}" data-refresh-routes="${esc(item.entity)}">${this._routesOpen[item.entity] ? "Hide routes" : "Load routes"}</button>`
-        : `<button class="routes-btn" disabled title="Configure FMC API in this firewall's Backplane options to fetch live routes">Show routes</button>`;
+        : `<button class="routes-btn" disabled title="No live route API is configured for this device">Show routes</button>`;
     const routeMessage = !routing.supported
       ? `<div class="muted">Route table data is unavailable from this SNMP agent.</div>`
       : routes.length
       ? ""
       : routing.api_error
-        ? `<div class="muted">FMC route query failed: ${esc(routing.api_error)}</div>`
+        ? `<div class="muted">${esc(routing.source || "Route API")} query failed: ${esc(routing.api_error)}</div>`
         : routing.api_enabled
-          ? `<div class="muted">${routing.last_polled ? `Last refreshed ${esc(routing.last_polled)}.` : "Click Load routes to query FMC now."} Routes refresh automatically every 15 minutes.</div>`
+          ? `<div class="muted">${routing.last_polled ? `Last refreshed ${esc(routing.last_polled)}.` : "Click Load routes to query the configured cloud API now."} Routes refresh automatically every 15 minutes.</div>`
           : `<div class="muted">The agent reports the route count but does not expose route entries over SNMP.</div>`;
     const routeBox = `<div class="box"><h4>Route Count</h4><div class="route-control"><strong>${esc(routeCount)}</strong><span>${Number.isInteger(routing.total) ? "routes" : "entries unavailable"}</span>${routeButton}</div>${protocolBadges}${vrfBadges}${routeMessage}</div>`;
     const routeDetails = this._routesOpen[item.entity] && routes.length
@@ -2131,6 +2131,24 @@ const num = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 const finite = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const ipv4Num = (address) => {
+  const parts = String(address || "").split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return null;
+  return parts.reduce((value, part) => ((value << 8) | Number(part)) >>> 0, 0);
+};
+const ipv4Cidr = (prefix) => {
+  const [address, bitsText] = String(prefix || "").split("/");
+  const value = ipv4Num(address);
+  const bits = bitsText == null ? 32 : Number(bitsText);
+  if (value == null || !Number.isInteger(bits) || bits < 0 || bits > 32) return null;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return { value: value & mask, mask, bits };
+};
+const inIpv4Cidr = (address, prefix) => {
+  const value = ipv4Num(address);
+  const network = ipv4Cidr(prefix);
+  return value != null && network != null && (value & network.mask) === network.value;
+};
 
 function mapDeviceName(item, state) {
   const a = (state && state.attributes) || {};
@@ -2206,6 +2224,8 @@ function buildMapGraph(hass, config, manualLinks = []) {
       conn,
       totals: a.totals || {},
       ports,
+      routing: a.routing || {},
+      internetSide: item.internet_side === true || (Array.isArray(config.internet_peers) && config.internet_peers.includes(item.entity)),
       router: ports.some((p) => p.k === "eth" && isWanPort(p)) || /router|openwrt/i.test(`${sys.model} ${sys.descr}`),
     });
     addAlias(item.name, id);
@@ -2292,6 +2312,61 @@ function buildMapGraph(hass, config, manualLinks = []) {
       });
     }
   });
+
+  // Add route-aware links from the routing information already polled by
+  // Backplane. Connected networks identify directly attached peers; a
+  // learned route links to the device advertising its next-hop address.
+  const deviceNodes = [...nodes.values()].filter((node) => node.kind === "device");
+  const hostOwners = new Map();
+  for (const dev of deviceNodes) {
+    for (const address of [dev.host, ...((dev.routing.routes || []).filter((route) => /^(local|connected)$/i.test(route.protocol || "") && /\/32$/.test(route.prefix || "")).map((route) => route.prefix.split("/")[0]))]) {
+      const ip = String(address || "").trim();
+      if (ipv4Num(ip) != null && !hostOwners.has(ip)) hostOwners.set(ip, dev.id);
+    }
+  }
+  const routedEdge = (from, to, label) => {
+    if (!from || !to || from === to) return;
+    const key = edgeKey(from, to);
+    const existing = edges.get(key);
+    if (existing) {
+      if (existing.kind === "routed" && label && !existing.label) existing.label = label;
+      return;
+    }
+    edges.set(key, { id: key, a: from, b: to, kind: "routed", label, sides: {}, links: [] });
+  };
+  for (const source of deviceNodes) {
+    const routes = Array.isArray(source.routing.routes) ? source.routing.routes : [];
+    for (const route of routes) {
+      const nextHop = String(route.next_hop || "").trim();
+      const peer = hostOwners.get(nextHop);
+      if (peer) routedEdge(source.id, peer, [route.prefix, route.protocol].filter(Boolean).join(" · "));
+    }
+    const connected = routes.filter((route) => /^(connected|local\/connected)$/i.test(route.protocol || "") && ipv4Cidr(route.prefix));
+    for (const route of connected) {
+      for (const peer of deviceNodes) {
+        if (peer.id !== source.id && inIpv4Cidr(peer.host, route.prefix)) {
+          routedEdge(source.id, peer.id, `${route.prefix} · connected`);
+        }
+      }
+    }
+  }
+
+  // A single cloud node represents the Internet between local WAN routers
+  // and explicitly tagged remote-side devices (for example Hangar).
+  const internetPeers = Array.isArray(config.internet_peers) ? config.internet_peers : [];
+  const localWanDevices = new Set(wanLinks.flatMap((link) => link.entities));
+  if (internetPeers.length && (localWanDevices.size || internetPeers.length)) {
+    const id = "i:configured-cloud";
+    const site = [...nodes.values()].find((node) => node.kind === "device" && localWanDevices.has(node.entity))?.site || "s_";
+    nodes.set(id, { id, kind: "internet", site, name: "Internet", sub: "Routed WAN", up: true });
+    const connectCloud = (device) => {
+      if (!device || device.kind !== "device") return;
+      const key = edgeKey(id, device.id);
+      if (!edges.has(key)) edges.set(key, { id: key, a: id, b: device.id, kind: "uplink", sides: {}, links: [] });
+    };
+    for (const entity of localWanDevices) connectCloud(nodes.get(`d:${entity}`));
+    for (const entity of internetPeers) connectCloud(nodes.get(`d:${entity}`));
+  }
 
   // User-created links cover devices that do not advertise LLDP/CDP.
   for (const link of manualLinks) {
@@ -2407,7 +2482,7 @@ function layoutMap(graph, orientation, pinned, stack = false) {
   }
   const rank = (id) => {
     const n = graph.nodes.get(id);
-    return n.kind === "internet" || n.kind === "modem" ? 0 : n.kind === "device" ? (n.router ? 1 : 2) : n.kind === "ext" ? (n.gateway ? 1 : n.isSwitch ? 3 : 4) : 5;
+    return n.kind === "modem" ? 0 : n.kind === "device" ? (n.internetSide ? 4 : n.router ? 1 : 2) : n.kind === "internet" ? 3 : n.kind === "ext" ? (n.gateway ? 1 : n.isSwitch ? 3 : 4) : 5;
   };
   const sortKids = (list) => list.sort((x, y) => rank(x) - rank(y) || graph.nodes.get(x).name.localeCompare(graph.nodes.get(y).name));
   const pos = {};
@@ -2621,6 +2696,7 @@ class BackplaneMap extends HTMLElement {
     return {
       schema: [
         { name: "entities", selector: { entity: { multiple: true, filter: { integration: "backplane", domain: "sensor" } } } },
+        { name: "internet_peers", selector: { entity: { multiple: true, filter: { integration: "backplane", domain: "sensor" } } } },
         { name: "title", selector: { text: {} } },
         {
           name: "layout",
@@ -2646,6 +2722,7 @@ class BackplaneMap extends HTMLElement {
       computeLabel: (s) =>
         ({
           entities: "Backplane devices",
+          internet_peers: "Devices on the far side of the Internet cloud",
           title: "Title",
           layout: "Layout",
           height: "Height",
@@ -2659,7 +2736,7 @@ class BackplaneMap extends HTMLElement {
           border_radius: "Corner radius (px)",
         })[s.name],
       computeHelper: (s) =>
-        s.name === "entities" ? "Sites and the VPN link between them are set in YAML (sites:, vpn:), see the README." : undefined,
+        s.name === "entities" ? "Select the devices shown on the map." : s.name === "internet_peers" ? "These are linked to the Internet cloud, such as devices at a remote site." : undefined,
     };
   }
 
@@ -3253,9 +3330,9 @@ class BackplaneMap extends HTMLElement {
     const back = `<div class="close" data-act="clear" style="float:right">close &times;</div>`;
     const title = `${esc(this._label(a))} &rlarr; ${esc(this._label(b))}`;
     if (e.kind === "routed") {
-      return `${back}<h5>Routed WAN path</h5><div class="big">${title}</div>
-        <div class="cards">${this._kc("Gateway", this._hidden ? "hidden" : e.gateway || "-")}${this._kc("Subnet", e.subnet || "-")}</div>
-        <p style="margin-top:10px">Configured from the cable modem and routed subnet details you provided.</p>`;
+      return `${back}<h5>Network route</h5><div class="big">${title}</div>
+        <div class="cards">${this._kc("Route", e.label || "Connected network")}${this._kc("Gateway", this._hidden ? "hidden" : e.gateway || "—")}</div>
+        <p style="margin-top:10px">Inferred from device interface subnets and routing-table next hops.</p>`;
     }
     if (e.kind === "clients" || e.kind === "uplink") return `${back}<h5>Link</h5><div class="big">${title}</div><p>No port data for this link.</p>`;
     const side = (n) => {

@@ -365,7 +365,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BackplaneConfigEntry) ->
     coordinator = BackplaneCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
-    if coordinator.fmc_routes_enabled:
+    if coordinator.fmc_routes_enabled or coordinator.meraki_routes_enabled:
         entry.async_on_unload(
             async_track_time_interval(
                 hass,
