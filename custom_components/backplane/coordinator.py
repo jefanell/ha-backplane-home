@@ -1315,6 +1315,10 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._meraki_routing = await client.get_routes(
                     host=self.host,
                     organization_id=settings.get("organization_id", ""),
+                    device_name=str(
+                        (self.static.name if self.static else "") or self.config_entry.title
+                    ),
+                    model=str(self.static.model if self.static else ""),
                 )
                 self._meraki_routing["last_polled"] = dt_util.now().isoformat()
             except MerakiApiError as err:
