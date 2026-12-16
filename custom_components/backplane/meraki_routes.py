@@ -21,26 +21,46 @@ def is_meraki_mx(model: str) -> bool:
     return re.search(r"\bMX\d", str(model).upper()) is not None
 
 
-def api_key_from_entries(hass: Any) -> str:
-    """Reuse an API key already saved by the Meraki Dashboard integration."""
+def credentials_from_entries(hass: Any) -> dict[str, str]:
+    """Reuse the API key and tenant selected in Meraki Dashboard integration."""
     for entry in hass.config_entries.async_entries("meraki_dashboard"):
-        for source in (entry.data, entry.options):
-            for key in ("api_key", "apiKey", "meraki_api_key", "api_token", "token"):
-                # Home Assistant exposes config-entry data as an immutable
-                # MappingProxyType, not necessarily a plain dict.
-                value = source.get(key) if isinstance(source, Mapping) else None
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-    return ""
+        data = entry.data if isinstance(entry.data, Mapping) else {}
+        options = entry.options if isinstance(entry.options, Mapping) else {}
+        api_key = next(
+            (
+                value.strip()
+                for source in (data, options)
+                for key in ("api_key", "apiKey", "meraki_api_key", "api_token", "token")
+                if isinstance((value := source.get(key)), str) and value.strip()
+            ),
+            "",
+        )
+        if api_key:
+            organization_id = str(
+                data.get("organization_id") or entry.unique_id or ""
+            ).strip()
+            base_url = str(data.get("base_url") or "https://api.meraki.com/api/v1").strip()
+            return {
+                "api_key": api_key,
+                "organization_id": organization_id,
+                "base_url": base_url,
+            }
+    return {}
 
 
 class MerakiRoutesClient:
     """Read MX live routes and configured VLAN/static-route fallbacks."""
 
-    def __init__(self, session: ClientSession, api_key: str) -> None:
+    def __init__(
+        self,
+        session: ClientSession,
+        api_key: str,
+        *,
+        base_url: str = "https://api.meraki.com/api/v1",
+    ) -> None:
         self._session = session
         self._api_key = api_key
-        self._base_url = "https://api.meraki.com/api/v1"
+        self._base_url = base_url.rstrip("/")
 
     async def _get(self, path: str) -> Any:
         try:
@@ -81,8 +101,11 @@ class MerakiRoutesClient:
         except ClientError as err:
             raise MerakiApiError(f"Could not connect to the Meraki Dashboard API: {err}") from err
 
-    async def _device(self, host: str) -> dict[str, Any]:
-        organizations = await self._get("/organizations")
+    async def _device(self, host: str, organization_id: str = "") -> dict[str, Any]:
+        if organization_id:
+            organizations = [{"id": organization_id}]
+        else:
+            organizations = await self._get("/organizations")
         if not isinstance(organizations, list):
             raise MerakiApiError("Meraki organizations response is malformed")
         matches: list[dict[str, Any]] = []
@@ -228,8 +251,8 @@ class MerakiRoutesClient:
             "api_enabled": True,
         }
 
-    async def get_routes(self, *, host: str) -> dict[str, Any]:
-        device = await self._device(host)
+    async def get_routes(self, *, host: str, organization_id: str = "") -> dict[str, Any]:
+        device = await self._device(host, organization_id)
         try:
             return await self._get_live_routes(device=device)
         except MerakiApiError as err:

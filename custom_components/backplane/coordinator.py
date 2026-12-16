@@ -149,7 +149,7 @@ from .fmc_routes import FmcApiError, FmcRoutesClient
 from .meraki_routes import (
     MerakiApiError,
     MerakiRoutesClient,
-    api_key_from_entries,
+    credentials_from_entries,
     is_meraki_mx,
 )
 from .mibs import (
@@ -1291,13 +1291,14 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def meraki_routes_enabled(self) -> bool:
         """Whether this MX can use the already configured Meraki Dashboard API key."""
         model = str(self.static.model if self.static else "")
-        return is_meraki_mx(model) and bool(api_key_from_entries(self.hass))
+        return is_meraki_mx(model) and bool(credentials_from_entries(self.hass).get("api_key"))
 
     async def _poll_meraki_routes(self, *, force: bool = False) -> None:
         """Refresh MX connected VLANs and configured static routes from Meraki."""
         if self.static is None or not is_meraki_mx(str(self.static.model or "")):
             return
-        api_key = api_key_from_entries(self.hass)
+        settings = credentials_from_entries(self.hass)
+        api_key = settings.get("api_key", "")
         if not api_key:
             return
         async with self._meraki_route_lock:
@@ -1305,9 +1306,16 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not force and now - self._meraki_route_last_poll < FMC_ROUTE_POLL_INTERVAL:
                 return
             self._meraki_route_last_poll = now
-            client = MerakiRoutesClient(async_get_clientsession(self.hass), api_key)
+            client = MerakiRoutesClient(
+                async_get_clientsession(self.hass),
+                api_key,
+                base_url=settings.get("base_url", "https://api.meraki.com/api/v1"),
+            )
             try:
-                self._meraki_routing = await client.get_routes(host=self.host)
+                self._meraki_routing = await client.get_routes(
+                    host=self.host,
+                    organization_id=settings.get("organization_id", ""),
+                )
                 self._meraki_routing["last_polled"] = dt_util.now().isoformat()
             except MerakiApiError as err:
                 _LOGGER.warning("Meraki route query failed for %s: %s", self.host, err)
