@@ -47,7 +47,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     # Versioned URLs accumulate in Home Assistant's extra module registry.
     # Since the card guards customElements.define(), an older URL loaded first
     # would otherwise keep the previous implementation active after upgrades.
-    for registered_url in tuple(hass.data.get(DATA_EXTRA_MODULE_URL, ())):
+    registered_modules = hass.data.get(DATA_EXTRA_MODULE_URL)
+    for registered_url in tuple(getattr(registered_modules, "urls", ())):
         if registered_url.startswith(card_url_prefix):
             remove_extra_js_url(hass, registered_url)
     add_extra_js_url(hass, f"{card_url_prefix}{VERSION}")
