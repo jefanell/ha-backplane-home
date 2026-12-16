@@ -181,6 +181,9 @@ def _vendor(mac: str) -> str | None:
 
 
 _LAG_NAME = re.compile(r"^(trk|dyn|po|port-channel|lag|bond|ae)\d+", re.IGNORECASE)
+_VPN_TUNNEL_NAME = re.compile(
+    r"(?:^|[^a-z0-9])(?:vti|tunnel)\d*(?=$|[^a-z0-9])", re.IGNORECASE
+)
 
 
 def _text(value: Any) -> str:
@@ -491,9 +494,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name = _text(names.get(suffix)) or str(index)
             # Standard VTI interfaces use ifType=tunnel(131), while some
             # firewall agents expose only the interface name reliably.
-            if if_type == IFTYPE_TUNNEL or re.match(
-                r"^(?:Tunnel|VTI)\d+(?:$|[/.])", name, re.IGNORECASE
-            ):
+            if if_type == IFTYPE_TUNNEL or _VPN_TUNNEL_NAME.search(name):
                 info.vpn_tunnels[index] = {
                     "name": name,
                     "alias": _text(aliases.get(suffix)),
@@ -527,9 +528,7 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             index = suffix[0]
             name = _text(raw_name)
-            if index in info.vpn_tunnels or not re.match(
-                r"^(?:Tunnel|VTI)\d+(?:$|[/.])", name, re.IGNORECASE
-            ):
+            if index in info.vpn_tunnels or not _VPN_TUNNEL_NAME.search(name):
                 continue
             info.vpn_tunnels[index] = {
                 "name": name,
