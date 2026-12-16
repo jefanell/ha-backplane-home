@@ -291,6 +291,100 @@ class MerakiRoutesClient:
             "api_enabled": True,
         }
 
+    async def _get_autovpn_routes(
+        self,
+        *,
+        organization_id: str,
+        device: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Build active AutoVPN routes from reachable peers' exported subnets."""
+        network_id = str(device.get("networkId") or "").strip()
+        if not organization_id or not network_id:
+            return []
+        statuses = await self._get(
+            f"/organizations/{quote(organization_id, safe='')}/appliance/vpn/statuses?perPage=1000"
+        )
+        if not isinstance(statuses, list):
+            raise MerakiApiError("Meraki VPN status response is malformed")
+        by_network = {
+            str(status.get("networkId") or ""): status
+            for status in statuses
+            if isinstance(status, dict) and status.get("networkId")
+        }
+        local_status = by_network.get(network_id)
+        if not local_status:
+            return []
+
+        reachable: dict[str, str] = {}
+        for peer in local_status.get("merakiVpnPeers", []):
+            if not isinstance(peer, dict) or str(peer.get("reachability") or "").lower() != "reachable":
+                continue
+            peer_id = str(peer.get("networkId") or "")
+            if peer_id:
+                reachable[peer_id] = str(peer.get("networkName") or peer_id)
+
+        # Some responses expose the live peer relationship on the remote
+        # side only. Treat that as reachable too when the MX's own status is
+        # present in the remote peer list.
+        for peer_id, peer_status in by_network.items():
+            if peer_id == network_id:
+                continue
+            for peer in peer_status.get("merakiVpnPeers", []):
+                if (
+                    isinstance(peer, dict)
+                    and str(peer.get("networkId") or "") == network_id
+                    and str(peer.get("reachability") or "").lower() == "reachable"
+                ):
+                    reachable.setdefault(peer_id, str(peer_status.get("networkName") or peer_id))
+
+        routes: list[dict[str, Any]] = []
+        for peer_id, peer_name in reachable.items():
+            peer_status = by_network.get(peer_id)
+            if not peer_status:
+                continue
+            for subnet in peer_status.get("exportedSubnets", []):
+                if not isinstance(subnet, dict) or not subnet.get("subnet"):
+                    continue
+                routes.append({
+                    "prefix": str(subnet["subnet"]),
+                    "next_hop": peer_name,
+                    "protocol": "AutoVPN",
+                    "type": "Remote",
+                    "interface": "AutoVPN",
+                    "metric": None,
+                    "vrf": "default",
+                })
+        return routes
+
+    @staticmethod
+    def _add_routes(
+        result: dict[str, Any],
+        extra_routes: list[dict[str, Any]],
+        *,
+        source: str,
+    ) -> dict[str, Any]:
+        """Merge route records and recalculate the dashboard summaries."""
+        routes = list(result.get("routes") or []) + extra_routes
+        routes.sort(key=lambda row: (row.get("vrf", "default"), row["prefix"], row["protocol"]))
+        by_protocol = dict(sorted(Counter(route["protocol"] for route in routes).items()))
+        by_type = dict(sorted(Counter(route["type"] for route in routes).items()))
+        by_vrf: dict[str, dict[str, int]] = {}
+        for route in routes:
+            counts = by_vrf.setdefault(route.get("vrf", "default"), {})
+            counts[route["protocol"]] = counts.get(route["protocol"], 0) + 1
+        result.update({
+            "source": source,
+            "total": len(routes),
+            "by_protocol": by_protocol,
+            "by_type": by_type,
+            "by_vrf": by_vrf,
+            "protocol_breakdown": bool(by_protocol),
+            "type_breakdown": bool(routes),
+            "routes": routes,
+            "routes_truncated": False,
+        })
+        return result
+
     async def get_routes(
         self,
         *,
@@ -305,4 +399,16 @@ class MerakiRoutesClient:
         except MerakiApiError as err:
             configured = await self._get_configured_routes(device=device)
             configured["live_table_error"] = str(err)
-            return configured
+            try:
+                autovpn = await self._get_autovpn_routes(
+                    organization_id=organization_id,
+                    device=device,
+                )
+            except MerakiApiError as vpn_err:
+                configured["autovpn_error"] = str(vpn_err)
+                autovpn = []
+            return self._add_routes(
+                configured,
+                autovpn,
+                source="Meraki Dashboard API · configured routes and AutoVPN peers",
+            )
