@@ -243,23 +243,12 @@ class FmcRoutesClient:
         return token, domain_uuid
 
     @staticmethod
-    def _device_matches(device: dict[str, Any], host: str, name: str | list[str]) -> bool:
-        addresses = {
-            str(device.get(key, "")).strip().lower()
-            for key in (
-                "managementIp",
-                "managementIP",
-                "managementIpAddress",
-                "ipAddress",
-                "hostName",
-                "hostname",
-                "name",
-            )
-            if device.get(key)
+    def _device_value(device: dict[str, Any], keys: tuple[str, ...]) -> set[str]:
+        return {
+            str(device[key]).strip().lower()
+            for key in keys
+            if device.get(key) and str(device[key]).strip()
         }
-        names = [name] if isinstance(name, str) else name
-        aliases = {value.strip().lower() for value in names if value and value.strip()}
-        return host.strip().lower() in addresses or bool(aliases & addresses)
 
     async def _device_id(
         self,
@@ -280,10 +269,38 @@ class FmcRoutesClient:
         items = payload.get("items", [])
         if not isinstance(items, list):
             raise FmcApiError("FMC device inventory response is malformed")
-        matches = [item for item in items if isinstance(item, dict) and self._device_matches(item, host, name)]
-        if len(matches) != 1:
+        devices = [item for item in items if isinstance(item, dict) and item.get("id")]
+        # Prefer the management address match, then try the HA entry title and
+        # SNMP name one at a time. Combining all these keys can accidentally
+        # make an otherwise unique address match ambiguous.
+        host_key = host.strip().lower()
+        address_keys = ("managementIp", "managementIP", "managementIpAddress", "ipAddress", "address")
+        matches = [item for item in devices if host_key in self._device_value(item, address_keys)]
+        if len(matches) > 1:
             raise FmcApiError(
-                "Could not uniquely match this firewall in FMC by management address/name; set its FMC device ID in Backplane options"
+                f"Multiple FMC devices match management address {host}; set this firewall's FMC device ID in Backplane options"
+            )
+        if not matches:
+            aliases = [name] if isinstance(name, str) else name
+            name_keys = ("hostName", "hostname", "name")
+            for alias in aliases:
+                alias_key = alias.strip().lower() if alias else ""
+                if not alias_key:
+                    continue
+                matches = [item for item in devices if alias_key in self._device_value(item, name_keys)]
+                if len(matches) == 1:
+                    break
+                if len(matches) > 1:
+                    continue
+        if len(matches) != 1:
+            candidates = ", ".join(
+                f"{item.get('name') or item.get('hostName') or '?'} [{item.get('id')}]"
+                for item in devices[:12]
+            )
+            detail = f" FMC records: {candidates}." if candidates else ""
+            raise FmcApiError(
+                "Could not uniquely match this firewall in FMC by management address/name; "
+                f"set its FMC device ID in Backplane options.{detail}"
             )
         device_id = matches[0].get("id")
         if not device_id:
