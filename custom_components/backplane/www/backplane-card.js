@@ -575,6 +575,11 @@ class BackplaneCard extends HTMLElement {
       const entity = routeToggle.dataset.showRoutes;
       this._routesOpen[entity] = !this._routesOpen[entity];
       this._render();
+      if (this._routesOpen[entity] && routeToggle.dataset.refreshRoutes) {
+        this._hass.callService("backplane", "refresh_routes", { entity_id: entity }).catch((err) => {
+          console.warn("Backplane could not refresh firewall routes", err);
+        });
+      }
       return;
     }
     const target = path.find((el) => el.dataset && (el.dataset.port || el.dataset.close || el.dataset.vlan));
@@ -1630,19 +1635,28 @@ class BackplaneCard extends HTMLElement {
     const routeCount = Number.isInteger(routing.total) ? `${routing.total}` : "—";
     const protocols = Object.entries(routing.by_protocol || {}).sort((a, b) => b[1] - a[1]);
     const protocolBadges = protocols.length
-      ? `<div class="badges">${protocols.slice(0, 5).map(([name, count]) => `<span class="badge">${esc(name)} <b>${count}</b></span>`).join("")}</div>`
+      ? `<div class="badges">${protocols.map(([name, count]) => `<span class="badge">${esc(name)} <b>${count}</b></span>`).join("")}</div>`
+      : "";
+    const vrfBadges = Object.entries(routing.by_vrf || {}).length
+      ? `<div class="badges">${Object.entries(routing.by_vrf).map(([name, counts]) => `<span class="badge">VRF ${esc(name)} <b>${Object.values(counts).reduce((sum, count) => sum + Number(count || 0), 0)}</b></span>`).join("")}</div>`
       : "";
     const routeButton = routes.length
-      ? `<button class="routes-btn" data-show-routes="${esc(item.entity)}">${this._routesOpen[item.entity] ? "Hide routes" : "Show routes"}</button>`
-      : `<button class="routes-btn" disabled title="This SNMP agent reports no route rows">Show routes</button>`;
+      ? `<button class="routes-btn" data-show-routes="${esc(item.entity)}" ${routing.api_enabled ? `data-refresh-routes="${esc(item.entity)}"` : ""}>${this._routesOpen[item.entity] ? "Hide routes" : "Show routes"}</button>`
+      : routing.api_enabled
+        ? `<button class="routes-btn" data-show-routes="${esc(item.entity)}" data-refresh-routes="${esc(item.entity)}">${this._routesOpen[item.entity] ? "Hide routes" : "Load routes"}</button>`
+        : `<button class="routes-btn" disabled title="Configure FMC API in this firewall's Backplane options to fetch live routes">Show routes</button>`;
     const routeMessage = !routing.supported
       ? `<div class="muted">Route table data is unavailable from this SNMP agent.</div>`
       : routes.length
       ? ""
-      : `<div class="muted">The agent reports the route count but does not expose route entries over SNMP.</div>`;
-    const routeBox = `<div class="box"><h4>Route Count</h4><div class="route-control"><strong>${esc(routeCount)}</strong><span>${Number.isInteger(routing.total) ? "routes" : "entries unavailable"}</span>${routeButton}</div>${protocolBadges}${routeMessage}</div>`;
+      : routing.api_error
+        ? `<div class="muted">FMC route query failed: ${esc(routing.api_error)}</div>`
+        : routing.api_enabled
+          ? `<div class="muted">${routing.last_polled ? `Last refreshed ${esc(routing.last_polled)}.` : "Click Load routes to query FMC now."} Routes refresh automatically every 15 minutes.</div>`
+          : `<div class="muted">The agent reports the route count but does not expose route entries over SNMP.</div>`;
+    const routeBox = `<div class="box"><h4>Route Count</h4><div class="route-control"><strong>${esc(routeCount)}</strong><span>${Number.isInteger(routing.total) ? "routes" : "entries unavailable"}</span>${routeButton}</div>${protocolBadges}${vrfBadges}${routeMessage}</div>`;
     const routeDetails = this._routesOpen[item.entity] && routes.length
-      ? `<div class="box" style="flex-basis:100%"><h4>Routes <span>${routes.length}${routing.routes_truncated ? "+" : ""} entries</span></h4><div class="route-table"><table><thead><tr><th>Destination</th><th>Next hop</th><th>Protocol</th><th>Interface</th><th>Metric</th></tr></thead><tbody>${routes.map((route) => `<tr><td>${esc(route.prefix || "—")}</td><td>${esc(route.next_hop || "—")}</td><td>${esc(route.protocol || "—")}${route.type ? ` · ${esc(route.type)}` : ""}</td><td>${esc(route.interface || "—")}</td><td>${route.metric != null ? esc(route.metric) : "—"}</td></tr>`).join("")}</tbody></table></div>${routing.routes_truncated ? `<div class="muted">Showing the first ${routes.length} routes; the SNMP walk limit was reached.</div>` : ""}</div>`
+      ? `<div class="box" style="flex-basis:100%"><h4>Routes${routing.source ? ` · ${esc(routing.source)}` : ""} <span>${routes.length}${routing.routes_truncated ? "+" : ""} entries${routing.last_polled ? ` · updated ${esc(routing.last_polled)}` : ""}</span></h4><div class="route-table"><table><thead><tr>${routes.some((route) => route.vrf) ? "<th>VRF</th>" : ""}<th>Destination</th><th>Next hop</th><th>Protocol</th><th>Interface</th><th>Metric</th></tr></thead><tbody>${routes.map((route) => `<tr>${route.vrf ? `<td>${esc(route.vrf)}</td>` : ""}<td>${esc(route.prefix || "—")}</td><td>${esc(route.next_hop || "—")}</td><td>${esc(route.protocol || "—")}${route.type ? ` · ${esc(route.type)}` : ""}</td><td>${esc(route.interface || "—")}</td><td>${route.metric != null ? esc(route.metric) : "—"}</td></tr>`).join("")}</tbody></table></div>${routing.routes_truncated ? `<div class="muted">Showing the first ${routes.length} routes; the source reported additional entries.</div>` : ""}</div>`
       : "";
     return `${neighborBox}<div class="row">${interfacesBox}${routeBox}</div>${routeDetails}`;
   }

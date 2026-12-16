@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 
 import voluptuous as vol
@@ -13,12 +14,15 @@ from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVE
 from homeassistant.const import CONF_HOST, Platform
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, discovery_flow
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CARD_FILENAME, DEFAULT_PORT, DOMAIN, URL_BASE, VERSION
+from .const import CARD_FILENAME, DEFAULT_PORT, DOMAIN, FMC_ROUTE_POLL_INTERVAL, URL_BASE, VERSION
 from .coordinator import BackplaneCoordinator, _neighbor_identity
+from .fmc_routes import FmcApiError
 from .health import render_report
 from .snmp import parse_oid, oid_str
 
@@ -200,6 +204,36 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.ONLY,
     )
 
+    async def _refresh_routes(call: ServiceCall) -> None:
+        """Force an immediate live route query for one FMC-managed firewall."""
+        state = hass.states.get(call.data["entity_id"])
+        if state is None or state.attributes.get("backplane") is not True:
+            raise HomeAssistantError("Choose a Backplane device entity")
+        host = (state.attributes.get("system") or {}).get("host")
+        coordinator = next(
+            (
+                entry.runtime_data
+                for entry in hass.config_entries.async_entries(DOMAIN)
+                if entry.state is ConfigEntryState.LOADED
+                and getattr(entry, "runtime_data", None)
+                and entry.runtime_data.host == host
+            ),
+            None,
+        )
+        if coordinator is None:
+            raise HomeAssistantError("Backplane device is not loaded")
+        try:
+            await coordinator.async_refresh_routes()
+        except FmcApiError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    hass.services.async_register(
+        DOMAIN,
+        "refresh_routes",
+        _refresh_routes,
+        schema=vol.Schema({vol.Required("entity_id"): cv.entity_id}),
+    )
+
     async def _scan_lldp(_: ServiceCall) -> None:
         """Refresh LLDP/CDP neighbor tables on every configured switch."""
         coordinators = [
@@ -331,6 +365,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: BackplaneConfigEntry) ->
     coordinator = BackplaneCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    if coordinator.fmc_routes_enabled:
+        entry.async_on_unload(
+            async_track_time_interval(
+                hass,
+                lambda _now: hass.async_create_task(coordinator.async_refresh_routes()),
+                timedelta(seconds=FMC_ROUTE_POLL_INTERVAL),
+            )
+        )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True

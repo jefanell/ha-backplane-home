@@ -87,3 +87,15 @@ snmp_walk:
           min: 1
           max: 500
           mode: box
+refresh_routes:
+  name: Refresh firewall routes
+  description: Query FMC for the live FTD route table across all VRFs and refresh this Backplane firewall entity.
+  fields:
+    entity_id:
+      name: Firewall entity
+      description: Backplane sensor entity for an FMC-managed FTD firewall.
+      required: true
+      selector:
+        entity:
+          integration: backplane
+          domain: sensor

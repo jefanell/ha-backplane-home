@@ -23,6 +23,12 @@ from .const import (
     CONF_AUTH_PASSWORD,
     CONF_AUTH_PROTOCOL,
     CONF_COMMUNITY,
+    CONF_FMC_API_VERSION,
+    CONF_FMC_DEVICE_ID,
+    CONF_FMC_HOST,
+    CONF_FMC_PASSWORD,
+    CONF_FMC_USERNAME,
+    CONF_FMC_VERIFY_SSL,
     CONF_NEW_DEVICE_EVENTS,
     CONF_PORT_EVENTS,
     CONF_SUGGEST_NEIGHBOURS,
@@ -291,7 +297,7 @@ class BackplaneConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class BackplaneOptionsFlow(OptionsFlow):
-    """Polling interval, port filter, port events."""
+    """Polling, display, and optional FMC route-query settings."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -303,7 +309,52 @@ class BackplaneOptionsFlow(OptionsFlow):
             except re.error:
                 errors[CONF_PORT_FILTER] = "invalid_regex"
             else:
-                return self.async_create_entry(data={**user_input, CONF_PORT_FILTER: pattern})
+                options = dict(self.config_entry.options)
+                fmc_host = (user_input.get(CONF_FMC_HOST) or "").strip().rstrip("/")
+                if fmc_host:
+                    if "://" not in fmc_host:
+                        fmc_host = f"https://{fmc_host}"
+                    username = (user_input.get(CONF_FMC_USERNAME) or "").strip()
+                    password = user_input.get(CONF_FMC_PASSWORD) or options.get(CONF_FMC_PASSWORD, "")
+                    api_version = (user_input.get(CONF_FMC_API_VERSION) or "7.4.1").strip()
+                    if not username:
+                        errors[CONF_FMC_USERNAME] = "required"
+                    if not password:
+                        errors[CONF_FMC_PASSWORD] = "required"
+                    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", api_version):
+                        errors[CONF_FMC_API_VERSION] = "invalid_version"
+                    if not errors:
+                        options.update(
+                            {
+                                CONF_FMC_HOST: fmc_host,
+                                CONF_FMC_USERNAME: username,
+                                CONF_FMC_PASSWORD: password,
+                                CONF_FMC_DEVICE_ID: (user_input.get(CONF_FMC_DEVICE_ID) or "").strip(),
+                                CONF_FMC_API_VERSION: api_version,
+                                CONF_FMC_VERIFY_SSL: bool(user_input.get(CONF_FMC_VERIFY_SSL, True)),
+                            }
+                        )
+                else:
+                    for key in (
+                        CONF_FMC_HOST,
+                        CONF_FMC_USERNAME,
+                        CONF_FMC_PASSWORD,
+                        CONF_FMC_DEVICE_ID,
+                        CONF_FMC_API_VERSION,
+                        CONF_FMC_VERIFY_SSL,
+                    ):
+                        options.pop(key, None)
+                if not errors:
+                    options.update(
+                        {
+                            CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
+                            CONF_PORT_FILTER: pattern,
+                            CONF_PORT_EVENTS: bool(user_input.get(CONF_PORT_EVENTS, True)),
+                            CONF_NEW_DEVICE_EVENTS: bool(user_input.get(CONF_NEW_DEVICE_EVENTS, True)),
+                            CONF_SUGGEST_NEIGHBOURS: bool(user_input.get(CONF_SUGGEST_NEIGHBOURS, True)),
+                        }
+                    )
+                    return self.async_create_entry(data=options)
         options = self.config_entry.options
         schema = vol.Schema(
             {
@@ -318,6 +369,12 @@ class BackplaneOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_SUGGEST_NEIGHBOURS, default=options.get(CONF_SUGGEST_NEIGHBOURS, True)
                 ): bool,
+                vol.Optional(CONF_FMC_HOST, default=options.get(CONF_FMC_HOST, "")): str,
+                vol.Optional(CONF_FMC_USERNAME, default=options.get(CONF_FMC_USERNAME, "")): str,
+                vol.Optional(CONF_FMC_PASSWORD): _PASSWORD,
+                vol.Optional(CONF_FMC_DEVICE_ID, default=options.get(CONF_FMC_DEVICE_ID, "")): str,
+                vol.Optional(CONF_FMC_API_VERSION, default=options.get(CONF_FMC_API_VERSION, "7.4.1")): str,
+                vol.Optional(CONF_FMC_VERIFY_SSL, default=options.get(CONF_FMC_VERIFY_SSL, True)): bool,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -19,6 +19,7 @@ from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import CONF_NAME
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import discovery_flow
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -32,6 +33,12 @@ from .const import (
     CDP_CACHE_DEVICE_ADDRESS,
     CDP_CACHE_DEVICE_ADDRESS_TYPE,
     CONF_NEW_DEVICE_EVENTS,
+    CONF_FMC_API_VERSION,
+    CONF_FMC_DEVICE_ID,
+    CONF_FMC_HOST,
+    CONF_FMC_PASSWORD,
+    CONF_FMC_USERNAME,
+    CONF_FMC_VERIFY_SSL,
     CONF_PORT_EVENTS,
     CONF_SUGGEST_NEIGHBOURS,
     DOT1D_BASE_PORT_IFINDEX,
@@ -51,6 +58,7 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     DISCOVERY_INTERVAL,
+    FMC_ROUTE_POLL_INTERVAL,
     DOT3_DUPLEX,
     DOT3_FCS_ERRORS,
     DOMAIN,
@@ -135,6 +143,7 @@ from .const import (
 )
 from .config_flow import build_client
 from .health import evaluate
+from .fmc_routes import FmcApiError, FmcRoutesClient
 from .mibs import (
     MikrotikOptic,
     ent_physical_model,
@@ -508,6 +517,9 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._prev_oper: dict[int, int] = {}
         self._bcast: dict[int, tuple[float, int]] = {}
         self._stp_hist: deque[tuple[float, int]] = deque()
+        self._fmc_route_last_poll = 0.0
+        self._fmc_routing: dict[str, Any] | None = None
+        self._fmc_route_lock = asyncio.Lock()
         # data volume per local day, persisted across restarts
         self._vol_store: Store[dict[str, Any]] = Store(
             hass, 1, f"{DOMAIN}.volume.{entry.entry_id}"
@@ -1236,6 +1248,105 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._static_ts = 0
         await self.async_request_refresh()
 
+    def _fmc_route_options(self) -> dict[str, Any] | None:
+        options = self.config_entry.options
+        host = (options.get(CONF_FMC_HOST) or "").strip().rstrip("/")
+        username = (options.get(CONF_FMC_USERNAME) or "").strip()
+        password = options.get(CONF_FMC_PASSWORD) or ""
+        if not (host and username and password):
+            return None
+        return {
+            "host": host,
+            "username": username,
+            "password": password,
+            "device_id": (options.get(CONF_FMC_DEVICE_ID) or "").strip(),
+            "api_version": options.get(CONF_FMC_API_VERSION, "7.4.1"),
+            "verify_ssl": bool(options.get(CONF_FMC_VERIFY_SSL, True)),
+        }
+
+    @property
+    def fmc_routes_enabled(self) -> bool:
+        """Whether this device has an FMC REST API connection configured."""
+        return self._fmc_route_options() is not None
+
+    async def _poll_fmc_routes(self, *, force: bool = False) -> None:
+        """Refresh live FTD route data through the FMC show-command API."""
+        settings = self._fmc_route_options()
+        if settings is None or self.static is None:
+            return
+        async with self._fmc_route_lock:
+            now = time.monotonic()
+            if not force and now - self._fmc_route_last_poll < FMC_ROUTE_POLL_INTERVAL:
+                return
+            self._fmc_route_last_poll = now
+            client = FmcRoutesClient(
+                async_get_clientsession(self.hass),
+                base_url=settings["host"],
+                username=settings["username"],
+                password=settings["password"],
+                api_version=settings["api_version"],
+                verify_ssl=settings["verify_ssl"],
+            )
+            try:
+                self._fmc_routing = await client.get_routes(
+                    host=self.host,
+                    name=self.static.name or self.config_entry.title,
+                    device_id=settings["device_id"],
+                )
+                self._fmc_routing["last_polled"] = dt_util.now().isoformat()
+            except FmcApiError as err:
+                _LOGGER.warning("FMC route query failed for %s: %s", self.host, err)
+                if self._fmc_routing is None:
+                    self._fmc_routing = {
+                        "supported": True,
+                        "source": "FMC REST API",
+                        "total": None,
+                        "by_protocol": {},
+                        "by_type": {},
+                        "by_vrf": {},
+                        "protocol_breakdown": False,
+                        "type_breakdown": False,
+                        "routes": [],
+                        "routes_truncated": False,
+                        "api_enabled": True,
+                    }
+                self._fmc_routing["api_error"] = str(err)
+
+    def _routing_for_display(self, snmp_routing: dict[str, Any]) -> dict[str, Any]:
+        """Prefer the last FMC operational result when FMC is configured."""
+        if self._fmc_route_options() is None:
+            return snmp_routing
+        routing = dict(self._fmc_routing or {})
+        routing["api_enabled"] = True
+        if self._fmc_routing is None:
+            routing.update(
+                {
+                    "supported": True,
+                    "total": None,
+                    "by_protocol": {},
+                    "by_type": {},
+                    "by_vrf": {},
+                    "protocol_breakdown": False,
+                    "type_breakdown": False,
+                    "routes": [],
+                    "routes_truncated": False,
+                }
+            )
+        return routing
+
+    async def async_refresh_routes(self) -> dict[str, Any]:
+        """Run an immediate API route refresh for the route-details button."""
+        if self._fmc_route_options() is None:
+            raise FmcApiError("Configure FMC URL and API credentials in this firewall's Backplane options")
+        if self.static is None:
+            await self.async_request_refresh()
+        await self._poll_fmc_routes(force=True)
+        if self.data and self.static is not None:
+            updated = dict(self.data)
+            updated["routing"] = self._routing_for_display(self.static.routing)
+            self.async_set_updated_data(updated)
+        return self._fmc_routing or {}
+
     async def _update(self) -> dict[str, Any]:
         now_mono = time.monotonic()
         try:
@@ -1249,7 +1360,11 @@ class BackplaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 except SnmpError as err:
                     _LOGGER.debug("MAC table not readable on %s: %s", self.host, err)
                 self._fdb_ts = now_mono
-            return await self._poll(self.static)
+            if self.fmc_routes_enabled and self._fmc_route_last_poll == 0.0:
+                await self._poll_fmc_routes()
+            data = await self._poll(self.static)
+            data["routing"] = self._routing_for_display(self.static.routing)
+            return data
         except SnmpTimeout as err:
             raise UpdateFailed(f"No SNMP response from {self.host}") from err
         except SnmpError as err:
