@@ -261,6 +261,36 @@ def _route_address(value: Any, address_type: int | None = None) -> str:
         return text
 
 
+def _inet_route_index(index: Oid) -> tuple[str, int | None, str]:
+    """Decode destination and next hop from an inetCidrRouteTable index.
+
+    Some Cisco agents implement the route row indexes but omit the equivalent
+    destination and next-hop columns. RFC 4293 encodes those addresses in the
+    index, so they can still be displayed alongside the readable columns.
+    """
+    def address_at(offset: int) -> tuple[str, int]:
+        if offset + 2 > len(index):
+            return "", len(index)
+        address_type, length = index[offset], index[offset + 1]
+        end = offset + 2 + length
+        if length < 0 or end > len(index):
+            return "", len(index)
+        raw = bytes(index[offset + 2 : end])
+        return _route_address(raw, address_type), end
+
+    destination, offset = address_at(0)
+    if offset >= len(index):
+        return destination, None, ""
+    prefix = index[offset]
+    offset += 1
+    if offset >= len(index):
+        return destination, prefix, ""
+    policy_length = index[offset]
+    offset += 1 + policy_length
+    next_hop, _ = address_at(offset)
+    return destination, prefix, next_hop
+
+
 def _route_rows(
     protocol_v4: dict[Oid, Any],
     type_v4: dict[Oid, Any],
@@ -323,8 +353,12 @@ def _route_rows(
         dest_type = dest_type_inet.get(index)
         destination = _route_address(dest_inet.get(index), dest_type)
         prefix = prefix_inet.get(index)
+        index_destination, index_prefix, index_next_hop = _inet_route_index(index)
+        destination = destination or index_destination
+        if not isinstance(prefix, int):
+            prefix = index_prefix
         prefix_text = f"{destination}/{prefix}" if destination and isinstance(prefix, int) else destination
-        next_hop = _route_address(next_inet.get(index), next_type_inet.get(index))
+        next_hop = _route_address(next_inet.get(index), next_type_inet.get(index)) or index_next_hop
         ifindex = ifindex_inet.get(index)
         proto = proto_names.get(protocol, f"Other ({protocol})")
         key = (prefix_text, next_hop, proto, str(ifindex or ""))
